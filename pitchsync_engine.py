@@ -39,7 +39,7 @@ from typing import Callable, List, Optional
 import numpy as np
 
 APP_NAME = "PitchSync"
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 AUTHOR = "KLDY"
 
 ADS_ENABLED = False  # ad-break detection is switched off for now
@@ -2163,6 +2163,7 @@ def export(tools: Tools, video: MediaInfo, vt: int, src: MediaInfo, st: int, res
                                         "-f", "f32le"], raw_in, result.duration,
                                 lambda f: progress(span * 0.12 * f, "Preparing the commentator voice…"), cancel)
                     n_smp = min(n_smp, os.path.getsize(raw_in) // 4)
+                    t_iso = time.time()
                     st_v = VI.process_file(raw_in, raw_out, n_smp, 0.0,
                                            lambda f: progress(span * (0.12 + 0.58 * f),
                                                               f"Isolating the commentator voice (AI)… {f * 100:.0f}%"),
@@ -2177,8 +2178,8 @@ def export(tools: Tools, video: MediaInfo, vt: int, src: MediaInfo, st: int, res
                     ins51.append(["-f", "f32le", "-ar", str(OUT_SR), "-ac", "1", "-i", raw_out])
                     voice_in = 2
                     f_mix = 0.7
-                    notes.append("Commentator voice isolated: the Arabic crowd was removed, the stadium sound "
-                                 "comes only from the 4K broadcast.")
+                    notes.append(f"Commentator voice isolated in {fmt_time(time.time() - t_iso)}: the Arabic crowd "
+                                 f"was removed, the stadium sound comes only from the 4K broadcast.")
                 except Cancelled:
                     raise
                 except Exception as e:  # noqa - never lose the export over the optional AI step

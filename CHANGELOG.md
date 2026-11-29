@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.2
+- ⚡ **Voice isolation is much faster:** the match is processed on all CPU cores in parallel, and parts without Arabic audio are skipped (about an hour → a few minutes)
+
 ## 2.1.1
 - 🎙️ **Commentator voice isolation** for Arabic Stadium 5.1 (optional, on by default): AI keeps only the Arabic commentator's voice, so the crowd comes only from the 4K broadcast — no echo or "empty room" sound
 - 🏟️ The centre speaker is filled with the 4K stadium sound where the English commentary is muted

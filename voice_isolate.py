@@ -113,10 +113,13 @@ def _istft(X: np.ndarray, length: int) -> np.ndarray:
 
 
 class VoiceIsolator:
-    def __init__(self, threads: int = 0):
+    def __init__(self, threads: int = 1):
         import onnxruntime as ort
         so = ort.SessionOptions()
-        so.intra_op_num_threads = threads or max(1, (os.cpu_count() or 2) - 1)
+        so.intra_op_num_threads = max(1, threads)
+        so.inter_op_num_threads = 1
+        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        so.add_session_config_entry("session.intra_op.allow_spinning", "0")
         so.log_severity_level = 3
         d = model_dir()
         prov = ["CPUExecutionProvider"]
@@ -199,46 +202,73 @@ def _features_chunk(spec: np.ndarray):
     return feat_erb, np.stack([cs.real, cs.imag]).astype(np.float32)
 
 
+def _physical_cores() -> int:
+    n = os.cpu_count() or 2
+    return max(1, n // 2 if n >= 4 else n)      # hyper-threads don't help this model
+
+
 def process_file(src: str, dst: str, n_samples: int, atten_lim_db: float = 0.0,
                  on_progress: Optional[Callable[[float], None]] = None,
                  cancel: Optional[threading.Event] = None, chunk_s: float = 60.0, ctx_s: float = 5.0,
-                 threads: int = 0) -> dict:
+                 workers: int = 0) -> dict:
     """Streams a raw float32 mono 48 kHz file through the model (a full match never sits in memory).
+    Chunks run in parallel (one CPU core each - the model's recurrent layers don't benefit from more
+    threads per chunk), silent chunks are skipped, and neighbouring chunks are cross-faded.
     Writes the isolated voice to dst (same format and length).  Returns level statistics."""
-    vi = VoiceIsolator(threads)
+    from concurrent.futures import ThreadPoolExecutor
+
+    workers = workers or min(8, _physical_cores())
+    vi = VoiceIsolator(threads=1)
     x = np.memmap(src, dtype=np.float32, mode="r", shape=(n_samples,))
     lead = FFT - HOP                         # zeros before the signal (analysis memory)
-    T = (lead + n_samples + FFT - FFT) // HOP + 1   # frames covering the padded signal
+    T = (lead + n_samples) // HOP + 1        # frames covering the padded signal
     ch, cx = int(chunk_s * SR / HOP), int(ctx_s * SR / HOP)
-    xf = min(cx - 2, int(0.5 * SR / HOP))    # 0.5 s cross-fade
-    tail = None
+    xf = min(cx - 2, int(0.5 * SR / HOP))    # 0.5 s cross-fade between chunks
+    starts = list(range(0, T, ch))
+
+    def work(a: int):
+        """Returns padded samples [(a+1)*HOP, (b+1+xf)*HOP) = original [a*HOP, (b+xf)*HOP)."""
+        if cancel is not None and cancel.is_set():
+            return None
+        b = min(T, a + ch)
+        a0, b0 = max(0, a - cx), min(T, b + cx + 1)
+        p0, p1 = a0 * HOP, b0 * HOP + HOP
+        seg = np.zeros(p1 - p0, np.float32)
+        o0, o1 = max(0, p0 - lead), min(n_samples, p1 - lead)
+        if o1 > o0:
+            seg[o0 + lead - p0:o1 + lead - p0] = x[o0:o1]
+        k0 = (a + 1) * HOP - p0
+        k1 = (b + 1 + xf) * HOP - p0
+        if not np.any(np.abs(seg) > 1e-6):            # silence (no Arabic audio here): nothing to do
+            return np.zeros(max(0, min(k1, len(seg)) - k0), np.float32)
+        n = (len(seg) - FFT) // HOP + 1
+        idx = np.arange(FFT)[None, :] + HOP * np.arange(n)[:, None]
+        spec = (np.fft.rfft(seg[idx] * _WIN, axis=1) * _WNORM).astype(np.complex64)
+        fe, fs = _features_chunk(spec)
+        y = vi._run(spec, fe, fs, atten_lim_db)
+        fr = np.fft.irfft(y, FFT, axis=1).astype(np.float32) * FFT * _WIN
+        ola = np.zeros(HOP * (n + 1), np.float32)
+        ola[:HOP * n] += fr[:, :HOP].reshape(-1)
+        ola[HOP:] += fr[:, HOP:].reshape(-1)
+        return ola[k0:min(k1, len(ola))].copy()
+
     e_in = e_out = 0.0
-    with open(dst, "wb") as fo:
-        for a in range(0, T, ch):
-            if cancel is not None and cancel.is_set():
+    tail = None
+    done = 0
+    with open(dst, "wb") as fo, ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = {}
+        nxt = 0
+        for i, a in enumerate(starts):
+            # keep a bounded number of chunks in flight, written strictly in order
+            while nxt < len(starts) and nxt < i + 2 * workers:
+                pending[nxt] = pool.submit(work, starts[nxt])
+                nxt += 1
+            keep = pending.pop(i).result()
+            if keep is None or (cancel is not None and cancel.is_set()):
+                for f in pending.values():
+                    f.cancel()
                 raise RuntimeError("cancelled")
             b = min(T, a + ch)
-            a0, b0 = max(0, a - cx), min(T, b + cx + 1)
-            # padded-signal samples [a0*HOP, b0*HOP + HOP)  ->  original index = padded - lead
-            p0, p1 = a0 * HOP, b0 * HOP + HOP
-            seg = np.zeros(p1 - p0, np.float32)
-            o0, o1 = max(0, p0 - lead), min(n_samples, p1 - lead)
-            if o1 > o0:
-                seg[o0 + lead - p0:o1 + lead - p0] = x[o0:o1]
-            n = (len(seg) - FFT) // HOP + 1
-            idx = np.arange(FFT)[None, :] + HOP * np.arange(n)[:, None]
-            spec = (np.fft.rfft(seg[idx] * _WIN, axis=1) * _WNORM).astype(np.complex64)
-            fe, fs = _features_chunk(spec)
-            y = vi._run(spec, fe, fs, atten_lim_db)
-            fr = np.fft.irfft(y, FFT, axis=1).astype(np.float32) * FFT * _WIN
-            ola = np.zeros(HOP * (n + 1), np.float32)
-            ola[:HOP * n] += fr[:, :HOP].reshape(-1)
-            ola[HOP:] += fr[:, HOP:].reshape(-1)
-            # keep padded samples [(a+1)*HOP, (b+1+xf)*HOP) = original [a*HOP, (b+xf)*HOP); the extra
-            # xf frames are cross-faded with the start of the next chunk (no click where chunks meet)
-            k0 = (a + 1) * HOP - p0
-            k1 = min(len(ola), (b + 1 + xf) * HOP - p0)
-            keep = ola[k0:k1].copy()
             if tail is not None:
                 m = min(len(tail), len(keep))
                 ramp = np.linspace(0.0, 1.0, m, dtype=np.float32)
@@ -254,7 +284,8 @@ def process_file(src: str, dst: str, n_samples: int, atten_lim_db: float = 0.0,
                 src_part = np.asarray(x[q0:q1], np.float64)
                 e_in += float(np.dot(src_part, src_part))
                 e_out += float(np.dot(out.astype(np.float64), out))
+            done += 1
             if on_progress:
-                on_progress(b / T)
+                on_progress(done / len(starts))
     del x
     return {"energy_in": e_in, "energy_out": e_out}
