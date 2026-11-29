@@ -89,15 +89,7 @@ MKV, MP4, TS, M2TS, MOV, AVI, WEBM and anything else FFmpeg can read.
 
 ## Credits
 
-Voice isolation uses the [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) model by Hendrik Schröter et al., licensed under MIT / Apache-2.0 (licenses included in `models/deepfilternet3`).
-
-## Build from source (developers)
-
-```
-pip install -r requirements.txt pyinstaller
-python build_exe.py           # PitchSync_Installer.exe + portable PitchSync.exe
-```
-You need [Inno Setup 6](https://jrsoftware.org/isinfo.php), [MKVToolNix](https://mkvtoolnix.download) and `ffmpeg.exe` / `ffprobe.exe`. Run `python selftest.py` to check that exports line up. GitHub Actions can also build and publish a release for you: run **Actions → Build & publish PitchSync**.
+Voice isolation uses the [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) model by Hendrik Schröter et al., licensed under MIT / Apache-2.0 (licence files are included with the app).
 
 ---
 <div align="center"><img src="docs/logo.png" width="48"><br>Powered by FFmpeg, Qt and NumPy</div>
