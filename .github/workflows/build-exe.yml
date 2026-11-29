@@ -31,14 +31,21 @@ jobs:
           Copy-Item (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName .
           Copy-Item (Get-ChildItem ff -Recurse -Filter ffprobe.exe | Select-Object -First 1).FullName .
 
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path pitchsync_engine.py -Pattern 'APP_VERSION = "(.+?)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+
       - name: Build installer + portable exe
         run: python -u build_exe.py
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v1.1.{0}', github.run_number) }}
-          name: PitchSync 1.1 (build ${{ github.run_number }})
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: PitchSync ${{ steps.ver.outputs.version }}
           make_latest: true
           body: |
             **Download `PitchSync_Installer.exe`** below, run it, and open PitchSync from the Start menu.

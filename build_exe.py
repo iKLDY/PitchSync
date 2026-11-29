@@ -129,6 +129,9 @@ if not mkvmerge:
     raise SystemExit("mkvmerge.exe (MKVToolNix) not found:  winget install MoritzBunkus.MKVToolNix")
 mkvmerge = os.path.realpath(mkvmerge)
 log(f"mkvmerge: {mkvmerge}")
+mkvpropedit = os.path.join(os.path.dirname(mkvmerge), "mkvpropedit.exe")
+mkvpropedit = mkvpropedit if os.path.isfile(mkvpropedit) else None
+log(f"mkvpropedit: {mkvpropedit}")
 
 common = [
     "pitchsync.py", "--windowed", "--noconfirm", "--clean", "--log-level", "WARN",
@@ -138,6 +141,7 @@ common = [
     "--add-binary", f"{ffmpeg}{sep}.",
     "--add-binary", f"{ffprobe}{sep}.",
     "--add-binary", f"{mkvmerge}{sep}.",
+    *(["--add-binary", f"{mkvpropedit}{sep}."] if mkvpropedit else []),
     "--hidden-import", "PySide6.QtMultimedia",
     "--hidden-import", "PySide6.QtMultimediaWidgets",
 ]

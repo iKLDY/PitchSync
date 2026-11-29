@@ -17,8 +17,8 @@ import traceback
 from typing import Optional
 
 from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QKeySequence, QLinearGradient, QPainter,
-                           QPainterPath, QPalette, QPen, QShortcut)
+from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QLinearGradient,
+                           QPainter, QPainterPath, QPalette, QPen, QShortcut)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox,
@@ -31,6 +31,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
 import pitchsync_engine as E
 
 GREEN = "#22c55e"
+PURPLE = "#a855f7"
+CYAN = "#22d3ee"
+GOLD = "#fbbf24"
 GREEN_D = "#16a34a"
 AMBER = "#f59e0b"
 BG = "#0d1411"
@@ -38,6 +41,28 @@ CARD = "#141e19"
 LINE = "#23352b"
 MUTED = "#8fa69a"
 VIDEO_EXT = "Video files (*.mp4 *.mkv *.ts *.m2ts *.mts *.mov *.avi *.webm *.flv *.wmv *.m4v *.mpg *.mpeg);;All files (*.*)"
+
+
+def checkbox_qss() -> str:
+    """Visible tick boxes on the dark theme (Qt draws them nearly invisible otherwise)."""
+    tick = os.path.join(tempfile.gettempdir(), "PitchSync", "tick.svg")
+    try:
+        os.makedirs(os.path.dirname(tick), exist_ok=True)
+        with open(tick, "w", encoding="utf-8") as f:
+            f.write('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">'
+                    '<path d="M3.5 8.5l3 3 6-7" fill="none" stroke="#04130a" stroke-width="2.4" '
+                    'stroke-linecap="round" stroke-linejoin="round"/></svg>')
+        img = tick.replace("\\", "/")
+    except OSError:
+        img = ""
+    q = (f"QCheckBox::indicator {{ width: 16px; height: 16px; border: 2px solid #5b7f6c; border-radius: 4px;"
+         f" background: #0b120f; }}"
+         f"QCheckBox::indicator:hover {{ border-color: {GREEN}; }}"
+         f"QCheckBox::indicator:checked {{ background: {GREEN}; border-color: {GREEN};"
+         + (f" image: url({img});" if img else "") + " }"
+         f"QCheckBox::indicator:disabled {{ border-color: #33463c; background: #111a16; }}"
+         f"QCheckBox::indicator:checked:disabled {{ background: #2f5a40; border-color: #2f5a40; }}")
+    return q
 
 
 def settings() -> QSettings:
@@ -103,6 +128,19 @@ QSlider::handle:horizontal {{ background: #ffffff; width: 14px; height: 14px; ma
 QTableWidget {{ background: #0b120f; alternate-background-color: #0f1814; gridline-color: {LINE};
                 border: 1px solid {LINE}; border-radius: 8px; selection-background-color: #1d3a2a; }}
 QHeaderView::section {{ background: {CARD}; color: {MUTED}; border: none; border-bottom: 1px solid {LINE}; padding: 6px; font-weight: 600; }}
+QFrame#beta {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #22183a, stop:0.55 #141a2e, stop:1 #0f2230);
+               border: 2px solid {GOLD}; border-radius: 16px; }}
+QFrame#beta QLabel {{ background: transparent; }}
+QLabel#betaBadge {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {GOLD}, stop:1 #f59e0b); color: #1a1000;
+                    font-weight: 900; border-radius: 8px; padding: 2px 10px; }}
+QLabel#betaTitle {{ font-size: 13pt; font-weight: 800; color: #ffffff; }}
+QFrame#beta QSlider::sub-page:horizontal {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {CYAN}, stop:1 {GOLD}); }}
+QFrame#beta QPushButton {{ background: rgba(251,191,36,0.12); border: 1px solid {GOLD}; color: #ffe7a3; }}
+QFrame#beta QPushButton:hover {{ background: rgba(251,191,36,0.22); }}
+QFrame#beta QCheckBox {{ color: #ffe7a3; font-weight: 600; }}
+QFrame#update {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #10351f, stop:1 #13283a);
+                 border: 1px solid {GREEN}; border-radius: 12px; }}
+QFrame#update QLabel {{ background: transparent; }}
 QToolTip {{ background: #0b120f; color: #e8f1ec; border: 1px solid {GREEN}; padding: 5px; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; }}
 QScrollBar::handle:vertical {{ background: #2a3e33; border-radius: 5px; min-height: 30px; }}
@@ -443,6 +481,7 @@ class ProgressPanel(QWidget):
 
     def start(self, msg: str):
         self._t0 = time.monotonic()
+        self._hist, self._left = [], None
         self.bar.setValue(0)
         self.status.setText(msg)
         self.pct.setText("0%")
@@ -456,9 +495,23 @@ class ProgressPanel(QWidget):
         self.bar.setValue(int(f * 1000))
         self.status.setText(msg)
         self.pct.setText(f"{f * 100:.0f}%")
-        el = time.monotonic() - self._t0
-        if f > 0.03 and f < 1:
-            left = el * (1 - f) / f
+        now = time.monotonic()
+        el = now - self._t0
+        hist = getattr(self, "_hist", None)
+        if hist is None or (hist and f < hist[-1][1] - 0.2):
+            hist = self._hist = []
+        hist.append((now, f))
+        while len(hist) > 2 and now - hist[0][0] > 20:     # recent speed, last ~20 s
+            hist.pop(0)
+        if f > 0.03 and f < 1 and el > 4:
+            t_a, f_a = hist[0]
+            rate = (f - f_a) / (now - t_a) if now - t_a > 3 and f > f_a else f / el
+            left = (1 - f) / max(rate, 1e-6)
+            prev = getattr(self, "_left", None)
+            if prev is not None:
+                prev = max(0.0, prev - (now - getattr(self, "_left_t", now)))
+                left = 0.7 * prev + 0.3 * left
+            self._left, self._left_t = left, now
             self.eta.setText(f"Elapsed {E.fmt_time(el)}  ·  about {E.fmt_time(left)} left")
         else:
             self.eta.setText(f"Elapsed {E.fmt_time(el)}")
@@ -485,7 +538,7 @@ class OffsetMap(QWidget):
         super().__init__(parent)
         self.result: Optional[E.SyncResult] = None
         self.playhead: Optional[float] = None
-        self.setMinimumHeight(150)
+        self.setMinimumHeight(185)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click anywhere to jump the preview there")
@@ -499,7 +552,7 @@ class OffsetMap(QWidget):
         self.update()
 
     def _plot(self):
-        return QRectF(self.rect()).adjusted(58, 12, -12, -34)
+        return QRectF(self.rect()).adjusted(58, 34, -12, -34)
 
     def mousePressEvent(self, e):
         if not self.result:
@@ -545,6 +598,34 @@ class OffsetMap(QWidget):
             p.drawText(QRectF(2, y - 8, 52, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                        f"{val:+.1f}s" if abs(val) < 100 else f"{val / 60:+.1f}m")
             p.setPen(QPen(QColor("#1b2a22"), 1))
+        # match phases from the picture (top band) + ad breaks in purple
+        band = QRectF(pr.left(), 8, pr.width(), 18)
+        p.setPen(Qt.PenStyle.NoPen)
+        if r.phases:
+            for a, b, lab in r.phases:
+                x0, x1 = X(max(0.0, a)), X(min(D, b))
+                if x1 - x0 < 1:
+                    continue
+                play = E._is_play(lab)
+                p.setBrush(QColor("#1f6f3f") if play else QColor("#26352d"))
+                p.drawRoundedRect(QRectF(x0, band.top(), x1 - x0 - 1, band.height()), 4, 4)
+                if x1 - x0 > 50:
+                    p.setPen(QColor("#ffffff") if play else QColor(MUTED))
+                    p.drawText(QRectF(x0 + 4, band.top(), x1 - x0 - 8, band.height()),
+                               Qt.AlignmentFlag.AlignCenter, lab)
+                    p.setPen(Qt.PenStyle.NoPen)
+        else:
+            p.setPen(QColor(MUTED))
+            p.drawText(band, Qt.AlignmentFlag.AlignCenter, r.picture_note or "No match phases from the picture")
+            p.setPen(Qt.PenStyle.NoPen)
+        for a, b, sure in r.ads:
+            p.setBrush(QColor(PURPLE) if sure else QColor(168, 85, 247, 140))
+            x0, x1 = X(max(0.0, a)), X(min(D, b))
+            p.drawRoundedRect(QRectF(x0, band.top() - 2, max(3.0, x1 - x0), band.height() + 4), 4, 4)
+            if x1 - x0 > 30:
+                p.setPen(QColor("#ffffff"))
+                p.drawText(QRectF(x0, band.top(), x1 - x0, band.height()), Qt.AlignmentFlag.AlignCenter, "AD")
+                p.setPen(Qt.PenStyle.NoPen)
         # piece strip
         strip = QRectF(pr.left(), pr.bottom() + 6, pr.width(), 8)
         colors = {"src": QColor(GREEN), "orig": QColor(AMBER), "silence": QColor("#3b4a42")}
@@ -576,7 +657,7 @@ class OffsetMap(QWidget):
         p.drawText(QRectF(pr.left(), strip.bottom() + 2, 80, 14), Qt.AlignmentFlag.AlignLeft, "0:00")
         p.drawText(QRectF(pr.right() - 80, strip.bottom() + 2, 80, 14), Qt.AlignmentFlag.AlignRight, E.fmt_time(D))
         p.drawText(QRectF(pr.left(), strip.bottom() + 2, pr.width(), 14), Qt.AlignmentFlag.AlignCenter,
-                   "4K timeline   ■ 1080p audio   ■ original 4K audio")
+                   "■ 1080p audio   ■ original 4K audio" + ("   ■ ad break" if E.ADS_ENABLED else ""))
         # playhead
         if self.playhead is not None and 0 <= self.playhead <= D:
             p.setPen(QPen(QColor("#ffffff"), 1.5))
@@ -617,6 +698,7 @@ class MainWindow(QMainWindow):
         self._build()
         self._wire_player()
         QTimer.singleShot(300, self._check_tools)
+        QTimer.singleShot(2500, lambda: self._check_update(manual=False))
 
     # ---------------- UI -----------------
     def _build(self):
@@ -625,6 +707,31 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(14, 14, 14, 10)
         outer.setSpacing(12)
         outer.addWidget(PitchHeader())
+        self.update_bar = QFrame()
+        self.update_bar.setObjectName("update")
+        ub = QHBoxLayout(self.update_bar)
+        ub.setContentsMargins(14, 8, 10, 8)
+        self.update_label = QLabel("")
+        self.update_label.setTextFormat(Qt.TextFormat.RichText)
+        ub.addWidget(self.update_label, 1)
+        self.update_prog = QProgressBar()
+        self.update_prog.setRange(0, 1000)
+        self.update_prog.setFixedWidth(180)
+        self.update_prog.hide()
+        ub.addWidget(self.update_prog)
+        self.update_btn = QPushButton("Update now")
+        self.update_btn.setObjectName("primary")
+        self.update_btn.setStyleSheet("padding: 6px 16px; font-size: 10pt;")
+        self.update_btn.clicked.connect(self._do_update)
+        ub.addWidget(self.update_btn)
+        self.update_notes_btn = QPushButton("What's new")
+        self.update_notes_btn.clicked.connect(self._update_notes)
+        ub.addWidget(self.update_notes_btn)
+        later = QPushButton("Later")
+        later.clicked.connect(self.update_bar.hide)
+        ub.addWidget(later)
+        self.update_bar.hide()
+        outer.addWidget(self.update_bar)
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setChildrenCollapsible(False)
         outer.addWidget(split, 1)
@@ -671,16 +778,28 @@ class MainWindow(QMainWindow):
         g.setVerticalSpacing(8)
         g.addWidget(QLabel("Max time difference between recordings"), 0, 0)
         self.max_off = QSpinBox()
-        self.max_off.setRange(1, 240)
-        self.max_off.setValue(30)
+        self.max_off.setRange(0, 240)
+        self.max_off.setSpecialValueText("Auto")
+        self.max_off.setValue(0)
         self.max_off.setSuffix(" min")
-        self.max_off.setToolTip("How far apart the two recordings may have started. Bigger = slower search.")
+        self.max_off.setToolTip("How far apart the two recordings may have started.\n"
+                                "Auto searches the whole files (recommended). If a limit finds no match, "
+                                "PitchSync searches the whole files anyway.")
         g.addWidget(self.max_off, 0, 1)
-        self.smart = QCheckBox("Smart break detection (half-time, ads, cuts)")
-        self.smart.setChecked(True)
-        self.smart.setToolTip("Finds every place where the two recordings drift apart — e.g. a longer half-time "
-                              "break or ads in one of them — and syncs each part separately.")
-        g.addWidget(self.smart, 1, 0, 1, 2)
+        self.smart = QCheckBox("Find kick-off && half-time from the picture")
+        self.smart.setChecked(False)
+        self.smart.setToolTip("Optional. Looks at the picture to mark kick-off, half-time, 2nd half and full-time "
+                              "as chapters. Sync accuracy is the same either way.")
+        self.smart_note = QLabel("⏱ Takes extra time")
+        self.smart_note.setObjectName("small")
+        self.smart_note.setVisible(False)
+        self.smart.toggled.connect(self.smart_note.setVisible)
+        sh = QHBoxLayout()
+        sh.setSpacing(10)
+        sh.addWidget(self.smart)
+        sh.addWidget(self.smart_note)
+        sh.addStretch(1)
+        g.addLayout(sh, 1, 0, 1, 2)
         g.addWidget(QLabel("Where the 1080p has no matching sound"), 2, 0)
         self.fill = QComboBox()
         self.fill.addItem("Use original 4K audio", "original")
@@ -729,6 +848,68 @@ class MainWindow(QMainWindow):
         l4.addWidget(self.table)
         L.addWidget(c4)
 
+        self.beta = QFrame()
+        self.beta.setObjectName("beta")
+        bl = QVBoxLayout(self.beta)
+        bl.setContentsMargins(18, 14, 18, 16)
+        bl.setSpacing(9)
+        bh = QHBoxLayout()
+        bt = QLabel("🏟️  Arabic Stadium 5.1")
+        bt.setObjectName("betaTitle")
+        bh.addWidget(bt)
+        bb = QLabel("BETA")
+        bb.setObjectName("betaBadge")
+        bb.setStyleSheet("background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #a855f7, stop:1 #ec4899);"
+                         "color: #ffffff; font-weight: 900; border-radius: 8px; padding: 2px 10px;")
+        bh.addWidget(bb)
+        bh.addStretch(1)
+        bl.addLayout(bh)
+        bd = QLabel("The real 5.1 stadium sound from the 4K broadcast, with the Arabic commentator placed in the "
+                    "centre speaker. Needs a 5.1 or 7.1 4K source.")
+        bd.setWordWrap(True)
+        bd.setStyleSheet("color: #cbd5e1;")
+        bl.addWidget(bd)
+        self.beta_status = QLabel("Run the analysis first.")
+        self.beta_status.setWordWrap(True)
+        self.beta_status.setStyleSheet("color: #94a3b8;")
+        bl.addWidget(self.beta_status)
+        brow = QHBoxLayout()
+        self.beta_check_btn = QPushButton("🔍  Check my 4K audio")
+        self.beta_check_btn.clicked.connect(self._beta_check)
+        brow.addWidget(self.beta_check_btn)
+        brow.addStretch(1)
+        bl.addLayout(brow)
+        self.beta_enable = QCheckBox("Add an Arabic Stadium 5.1 track to the export")
+        self.beta_enable.toggled.connect(self._beta_toggled)
+        bl.addWidget(self.beta_enable)
+        bg = QGridLayout()
+        bg.setHorizontalSpacing(10)
+        self.beta_voice = QSlider(Qt.Orientation.Horizontal)
+        self.beta_voice.setRange(-24, 24)           # half-dB steps
+        self.beta_crowd = QSlider(Qt.Orientation.Horizontal)
+        self.beta_crowd.setRange(-24, 12)
+        self.beta_voice_l = QLabel("0.0 dB")
+        self.beta_crowd_l = QLabel("0.0 dB")
+        for sl, lab in ((self.beta_voice, self.beta_voice_l), (self.beta_crowd, self.beta_crowd_l)):
+            sl.valueChanged.connect(lambda v, l=lab: l.setText(f"{v / 2:+.1f} dB"))
+            lab.setStyleSheet(f"color: {GOLD}; font-weight: 700;")
+            lab.setMinimumWidth(60)
+        bg.addWidget(QLabel("Arabic commentary"), 0, 0)
+        bg.addWidget(self.beta_voice, 0, 1)
+        bg.addWidget(self.beta_voice_l, 0, 2)
+        bg.addWidget(QLabel("Stadium sound"), 1, 0)
+        bg.addWidget(self.beta_crowd, 1, 1)
+        bg.addWidget(self.beta_crowd_l, 1, 2)
+        bg.setColumnStretch(1, 1)
+        bl.addLayout(bg)
+        bn = QLabel("Experimental. 0 dB = levels matched automatically. The original 4K audio is always kept as "
+                    "an extra track, so you can switch back in your player.")
+        bn.setWordWrap(True)
+        bn.setObjectName("small")
+        bl.addWidget(bn)
+        L.addWidget(self.beta)
+        self._beta_check_result = None
+
         c5, l5, _ = card("Export", "5")
         g5 = QGridLayout()
         g5.setHorizontalSpacing(12)
@@ -763,7 +944,7 @@ class MainWindow(QMainWindow):
         self.track_name = QLineEdit()
         self.track_name.setPlaceholderText("e.g. Arabic – beIN SPORTS")
         g5.addWidget(self.track_name, 4, 1)
-        self.chapters = QCheckBox("Add chapters  (Pre-match · 1st half · Half-time · 2nd half)")
+        self.chapters = QCheckBox("Add chapters  (kick-off, half-time — when found from the picture)")
         self.chapters.setChecked(True)
         g5.addWidget(self.chapters, 5, 0, 1, 2)
         self.loud = QCheckBox("Match loudness to the 4K audio")
@@ -771,7 +952,17 @@ class MainWindow(QMainWindow):
         g5.addWidget(self.loud, 6, 0, 1, 2)
         self.keep_orig = QCheckBox("Also keep the original 4K audio as a 2nd track")
         g5.addWidget(self.keep_orig, 7, 0, 1, 2)
-        g5.addWidget(QLabel("Save to"), 8, 0)
+        self.ads_label = QLabel("Ad breaks")
+        g5.addWidget(self.ads_label, 8, 0)
+        self.ads_mode = QComboBox()
+        self.ads_mode.addItem("Ask me when there are ads", "ask")
+        self.ads_mode.addItem("Keep them", "keep")
+        self.ads_mode.addItem("Remove them  (MKV)", "remove")
+        g5.addWidget(self.ads_mode, 8, 1)
+        if not E.ADS_ENABLED:       # ad detection is switched off for now
+            self.ads_label.hide()
+            self.ads_mode.hide()
+        g5.addWidget(QLabel("Save to"), 9, 0)
         row = QHBoxLayout()
         self.out_path = QLineEdit()
         self.out_path.setPlaceholderText("Choose where to save…")
@@ -779,7 +970,7 @@ class MainWindow(QMainWindow):
         b = QPushButton("Browse…")
         b.clicked.connect(self._browse_out)
         row.addWidget(b)
-        g5.addLayout(row, 8, 1)
+        g5.addLayout(row, 9, 1)
         g5.setColumnStretch(1, 1)
         l5.addLayout(g5)
         self.export_note = QLabel("")
@@ -796,7 +987,11 @@ class MainWindow(QMainWindow):
         l5.addWidget(self.exp_prog)
         L.addWidget(c5)
 
-        foot = QLabel(f"{E.APP_NAME} {E.APP_VERSION}  ·  made by <b>{E.AUTHOR}</b>  ·  powered by FFmpeg")
+        upd = QPushButton("Check for updates")
+        upd.setObjectName("pick")
+        upd.clicked.connect(lambda: self._check_update(manual=True))
+        L.addWidget(upd, 0, Qt.AlignmentFlag.AlignHCenter)
+        foot = QLabel(f"{E.APP_NAME} {E.APP_VERSION}  ·  made by <b>{E.AUTHOR}</b>  ·  powered by FFmpeg & MKVToolNix")
         foot.setObjectName("small")
         foot.setAlignment(Qt.AlignmentFlag.AlignCenter)
         L.addWidget(foot)
@@ -811,6 +1006,12 @@ class MainWindow(QMainWindow):
 
         # right column: preview -------------------------------------------
         pc, pl, ph = card("Playback preview")
+        self.hdr_badge = QLabel("")
+        self.hdr_badge.hide()
+        ph.addWidget(self.hdr_badge)
+        self.audio_badge = QLabel("")
+        self.audio_badge.hide()
+        ph.addWidget(self.audio_badge)
         self.mode_badge = QLabel("LIVE")
         self.mode_badge.setObjectName("badge4k")
         ph.addWidget(self.mode_badge)
@@ -981,6 +1182,47 @@ class MainWindow(QMainWindow):
             self.d0 = vs.info.audio_offset(vs.track())
             self.d1 = ss.info.audio_offset(ss.track())
         self.prev_status.setText(f"Previewing the 4K video: {vs.info.name}")
+        self._update_media_badges()
+
+    def _update_media_badges(self):
+        """HDR/SDR of the 4K picture and Dolby/not of the audio being heard, from the file metadata."""
+        base = "font-weight: 800; border-radius: 6px; padding: 2px 8px;"
+        vs = self.video_slot()
+        if not vs:
+            self.hdr_badge.hide()
+            self.audio_badge.hide()
+            return
+        hdr = vs.info.hdr or "SDR"
+        if hdr == "SDR":
+            self.hdr_badge.setStyleSheet(base + "background: #26352d; color: #cbd5e1;")
+        elif hdr == "Dolby Vision":
+            self.hdr_badge.setStyleSheet(base + "background: qlineargradient(x1:0,y1:0,x2:1,y2:0, "
+                                                "stop:0 #111111, stop:1 #3a3a3a); color: #ffffff; "
+                                                "border: 1px solid #9ca3af;")
+        else:
+            self.hdr_badge.setStyleSheet(base + f"background: qlineargradient(x1:0,y1:0,x2:1,y2:0, "
+                                                f"stop:0 {GOLD}, stop:1 #f97316); color: #1a1000;")
+        self.hdr_badge.setText(hdr)
+        self.hdr_badge.setToolTip(f"Picture: {hdr} (from the 4K file's metadata)")
+        self.hdr_badge.show()
+        ss = self.src_slot()
+        heard_src = bool(ss and self.result is not None and self.listen_mode != "original"
+                         and self.preview_mode == "live")
+        slot = ss if heard_src else vs
+        tr = slot.info.audio[min(slot.track(), len(slot.info.audio) - 1)] if slot.info.audio else None
+        if tr is None:
+            self.audio_badge.hide()
+            return
+        dolby = tr.dolby()
+        who = "1080p" if heard_src else "4K"
+        if dolby:
+            self.audio_badge.setText(f"🔊 {dolby} {tr.channel_label()}")
+            self.audio_badge.setStyleSheet(base + "background: #0b0b0b; color: #ffffff; border: 1px solid #e5e7eb;")
+        else:
+            self.audio_badge.setText(f"🔊 {tr.codec.upper()} {tr.channel_label()} · not Dolby")
+            self.audio_badge.setStyleSheet(base + "background: #26352d; color: #cbd5e1;")
+        self.audio_badge.setToolTip(f"Audio you are hearing: {who} track — {tr.label()}")
+        self.audio_badge.show()
 
     def _pos_changed(self, pos):
         if not self.slider.isSliderDown():
@@ -1030,6 +1272,7 @@ class MainWindow(QMainWindow):
 
     def _set_listen(self, mode):
         self.listen_mode = mode
+        self._update_media_badges()
         self._last_aseek = 0
         self._sync_tick(force=True)
 
@@ -1264,28 +1507,30 @@ class MainWindow(QMainWindow):
             return v if isinstance(v, bool) else str(v).lower() in ("true", "1")
 
         try:
-            self.max_off.setValue(int(st.value("max_off", 30)))
+            self.max_off.setValue(int(st.value("max_off_v2", 0)))
         except (TypeError, ValueError):
             pass
-        self.smart.setChecked(as_bool("smart", True))
+        self.smart.setChecked(as_bool("picture_scan", False))
         pick(self.fill, "fill")
         pick(self.mode, "mode")
         pick(self.container, "container")
         pick(self.codec, "codec")
         pick(self.lang, "lang")
+        pick(self.ads_mode, "ads_mode")
         self.chapters.setChecked(as_bool("chapters", True))
         self.loud.setChecked(as_bool("loudness", False))
         self.keep_orig.setChecked(as_bool("keep_orig", False))
 
     def _save_settings(self):
         st = settings()
-        st.setValue("max_off", self.max_off.value())
-        st.setValue("smart", self.smart.isChecked())
+        st.setValue("max_off_v2", self.max_off.value())
+        st.setValue("picture_scan", self.smart.isChecked())
         st.setValue("fill", self.fill.currentData())
         st.setValue("mode", self.mode.currentData())
         st.setValue("container", self.container.currentData())
         st.setValue("codec", self.codec.currentData())
         st.setValue("lang", self.lang.currentData())
+        st.setValue("ads_mode", self.ads_mode.currentData())
         st.setValue("chapters", self.chapters.isChecked())
         st.setValue("loudness", self.loud.isChecked())
         st.setValue("keep_orig", self.keep_orig.isChecked())
@@ -1338,9 +1583,14 @@ class MainWindow(QMainWindow):
         for b in self.nudge_btns + [self.nudge_reset]:
             b.setEnabled(has)
         self.clip_btn.setEnabled(ready and not (self.clip_worker and self.clip_worker.isRunning()))
+        self.ads_mode.setEnabled(not busy)
+        self._beta_refresh()
+        if self.beta_enable.isChecked():
+            self.keep_orig.setEnabled(False)
         if not has and self.listen_mode != "original":
             self.lb_orig.setChecked(True)
             self.listen_mode = "original"
+            self._update_media_badges()
 
     # ---------------- analysis -----------------
     def _analyze(self):
@@ -1349,12 +1599,13 @@ class MainWindow(QMainWindow):
             return
         vinfo, vt, sinfo, st = vs.info, vs.track(), ss.info, ss.track()
         max_off = self.max_off.value() * 60.0
-        smart = self.smart.isChecked()
+        picture = self.smart.isChecked()
         fill = self.fill.currentData()
         tools = self.tools
 
         def job(progress, cancel):
-            return E.Analyzer(tools, vinfo, vt, sinfo, st, max_off, smart, fill).run(progress, cancel)
+            return E.Analyzer(tools, vinfo, vt, sinfo, st, max_off, True, fill,
+                              picture=picture).run(progress, cancel)
 
         self.vplayer.pause()
         self._set_result(None)
@@ -1377,6 +1628,7 @@ class MainWindow(QMainWindow):
         self.lb_synced.setChecked(True)
         self.listen_mode = "synced"
         self._refresh_state()
+        self._update_media_badges()
         first = min(res.segments, key=lambda s: s.v0)
         self._seek_ref(first.v0 + min(15.0, (first.v1 - first.v0) / 3))
         self.prev_status.setText("Synced!  Press play — you're hearing the 1080p audio on the 4K picture "
@@ -1385,6 +1637,7 @@ class MainWindow(QMainWindow):
 
     def _set_result(self, res: Optional[E.SyncResult]):
         self.result = res
+        self._beta_check_result = None
         self.map.set_result(res)
         self.table.setRowCount(0)
         if res is None:
@@ -1413,7 +1666,23 @@ class MainWindow(QMainWindow):
                        f"(tick “Match loudness” when exporting to even it out).")
         else:
             extra_l = ""
-        self.summary.setText(extra + res.summary() + extra_l)
+        ph_txt = ""
+        if res.phases:
+            keys = []
+            for a, b, lab in res.phases:
+                if E._is_play(lab):
+                    keys.append(f"{'Kick-off' if lab in ('1st half', 'Match') else lab} {E.fmt_time(max(0.0, a))}")
+                    if lab in ("2nd half", "Match"):
+                        keys.append(f"Full-time {E.fmt_time(b)}")
+            ph_txt = "\n⚽ " + "  ·  ".join(keys)
+        elif res.picture_note:
+            ph_txt = f"\n⚽ {res.picture_note}"
+        if res.ads:
+            tot = sum(b - a for a, b, _s in res.ads)
+            ph_txt += (f"\n🟪 {len(res.ads)} ad break{'s' if len(res.ads) > 1 else ''} found "
+                       f"({E.fmt_time(tot)}) — shown in purple. You'll choose Keep or Remove when exporting.")
+        self.summary.setText(extra + res.summary() + extra_l + ph_txt)
+        self._beta_refresh()
         q = [s.quality() for s in res.segments]
         worst = "Excellent" if all(x == "Excellent" for x in q) else ("Good" if "Fair" not in q else "Fair")
         self.quality.setText(f"{worst} match")
@@ -1463,6 +1732,125 @@ class MainWindow(QMainWindow):
         self._last_aseek = 0
         self._sync_tick(force=True)
 
+    # ---------------- Arabic Stadium 5.1 (BETA) -----------------
+    def _beta_refresh(self):
+        vs = self.video_slot()
+        has = self.result is not None and vs is not None
+        busy = self._busy()
+        if not has:
+            self.beta_status.setText("Run the analysis first.")
+            self.beta_status.setStyleSheet("color: #94a3b8;")
+            ok = False
+        else:
+            ok, why = E.stadium_supported(vs.info, vs.track())
+            if not ok:
+                self.beta_status.setText(f"Not available for this video: {why}")
+                self.beta_status.setStyleSheet(f"color: {MUTED};")
+            elif self._beta_check_result is None:
+                self.beta_status.setText(f"✔ The 4K audio is {why}. Click “Check my 4K audio” to make sure the "
+                                         f"English commentary is only in the centre speaker.")
+                self.beta_status.setStyleSheet("color: #e2e8f0;")
+            else:
+                r = self._beta_check_result
+                col = {"good": GREEN, "warn": AMBER}.get(r.get("level"), "#f87171")
+                icon = {"good": "✔", "warn": "⚠"}.get(r.get("level"), "✖")
+                self.beta_status.setText(f"{icon} {r.get('message', '')}")
+                self.beta_status.setStyleSheet(f"color: {col}; font-weight: 600;")
+        for w in (self.beta_check_btn, self.beta_enable, self.beta_voice, self.beta_crowd):
+            w.setEnabled(ok and not busy)
+        if not ok:
+            self.beta_enable.setChecked(False)
+
+    def _beta_toggled(self, on):
+        if on:
+            self.keep_orig.setChecked(True)
+        self.keep_orig.setEnabled(not on and not self._busy())
+        self.keep_orig.setToolTip("Always kept while Arabic Stadium 5.1 is on — so you can switch back." if on else "")
+
+    def _beta_check(self):
+        vs = self.video_slot()
+        if not (vs and self.result) or (self.clip_worker and self.clip_worker.isRunning()):
+            return
+        tools, res, info, vt = self.tools, self.result, vs.info, vs.track()
+        self.beta_check_btn.setEnabled(False)
+        self.beta_status.setText("Listening to the 4K centre channel…")
+        self.beta_status.setStyleSheet(f"color: {GOLD};")
+        w = Worker(lambda pr, c: E.check_centre(tools, info, vt, res), self)
+
+        def done(r):
+            self._beta_check_result = r
+            self._beta_refresh()
+            if r.get("level") == "good":
+                self.beta_enable.setChecked(True)
+
+        w.done.connect(done)
+        w.failed.connect(lambda m: (self.beta_status.setText(f"✖ Check failed: {m}"), self._beta_refresh()))
+        w.finished.connect(lambda: self.beta_check_btn.setEnabled(True))
+        self._beta_worker = w
+        w.start()
+
+    # ---------------- auto-update -----------------
+    def _installed_copy(self) -> bool:
+        return bool(getattr(sys, "frozen", False)) and os.path.isfile(
+            os.path.join(os.path.dirname(sys.executable), "unins000.exe"))
+
+    def _check_update(self, manual=False):
+        w = Worker(lambda pr, c: E.check_for_update(), self)
+
+        def done(info):
+            self._update_info = info
+            if info:
+                self.update_label.setText(f"🎉 <b>PitchSync {info.version}</b> is available "
+                                          f"<span style='color:{MUTED}'>(you have {E.APP_VERSION})</span>")
+                self.update_btn.setText("Update now" if self._installed_copy() else "Download")
+                self.update_prog.hide()
+                self.update_bar.show()
+            elif manual:
+                QMessageBox.information(self, "PitchSync", f"You're up to date — PitchSync {E.APP_VERSION}.")
+
+        w.done.connect(done)
+        if manual:
+            w.failed.connect(lambda m: QMessageBox.warning(self, "PitchSync", "Couldn't check for updates."))
+        self._upd_worker = w
+        w.start()
+
+    def _update_notes(self):
+        info = getattr(self, "_update_info", None)
+        if info:
+            QMessageBox.information(self, f"What's new in PitchSync {info.version}", info.notes or "Improvements and fixes.")
+
+    def _do_update(self):
+        info = getattr(self, "_update_info", None)
+        if not info:
+            return
+        if not self._installed_copy():
+            QDesktopServices.openUrl(QUrl(info.page_url))
+            return
+        if self._busy():
+            QMessageBox.information(self, "PitchSync", "Please wait until the current job has finished.")
+            return
+        self.update_btn.setEnabled(False)
+        self.update_prog.show()
+        self.update_label.setText(f"Downloading PitchSync {info.version}…")
+        w = Worker(lambda pr, c: E.download_update(info, lambda f: pr(f, ""), c), self)
+        w.progress.connect(lambda f, _m: self.update_prog.setValue(int(f * 1000)))
+
+        def done(path):
+            self.update_label.setText("Installing the update — PitchSync will reopen by itself…")
+            self._save_settings()
+            E.run_installer(path)
+            QTimer.singleShot(800, QApplication.quit)
+
+        def failed(m):
+            self.update_btn.setEnabled(True)
+            self.update_prog.hide()
+            self.update_label.setText(f"<span style='color:#f87171'>Update failed: {m}</span>")
+
+        w.done.connect(done)
+        w.failed.connect(failed)
+        self._dl_worker = w
+        w.start()
+
     # ---------------- export -----------------
     def _export(self):
         vs, ss = self.video_slot(), self.src_slot()
@@ -1494,16 +1882,67 @@ class MainWindow(QMainWindow):
         tools, res = self.tools, self.result
         res.fill_mode = self.fill.currentData()
         vinfo, vt, sinfo, st = vs.info, vs.track(), ss.info, ss.track()
+        video_mode = self.mode.currentData() == "video"
+        beta = self.beta_enable.isChecked() and self.beta_enable.isEnabled()
         opts = E.ExportOptions(mode=self.mode.currentData(), codec=self.codec.currentData(),
-                               keep_original=self.keep_orig.isChecked() and self.mode.currentData() == "video",
+                               keep_original=video_mode and (self.keep_orig.isChecked() or beta),
                                language=self.lang.currentData(),
                                track_name=self.track_name.text().strip() or self._auto_track_name(),
-                               chapters=self.chapters.isChecked(), match_loudness=self.loud.isChecked())
+                               chapters=self.chapters.isChecked(), match_loudness=self.loud.isChecked(),
+                               stadium51=beta, stadium_voice_db=self.beta_voice.value() / 2,
+                               stadium_crowd_db=self.beta_crowd.value() / 2)
+        # ad breaks: keep or remove?
+        if res.ads and video_mode:
+            choice = self.ads_mode.currentData()
+            total = sum(b - a for a, b, _s in res.ads)
+            can_cut = out.lower().endswith(".mkv") and E.find_mkvmerge() is not None
+            if choice == "ask":
+                box = QMessageBox(self)
+                box.setWindowTitle("Ad breaks found")
+                box.setIcon(QMessageBox.Icon.Question)
+                lst = "<br>".join(f"<span style='color:{PURPLE}'>■</span> {E.fmt_time(max(0.0, a))} – "
+                                  f"{E.fmt_time(b)}  ({E.fmt_time(b - a)}){'' if sure else '  · possible ad'}"
+                                  for a, b, sure in res.ads)
+                box.setText(f"<b>PitchSync found {len(res.ads)} ad break{'s' if len(res.ads) > 1 else ''} "
+                            f"({E.fmt_time(total)} in total).</b><br><br>{lst}<br><br>Remove them from the exported video?")
+                rm = box.addButton("Remove ads", QMessageBox.ButtonRole.AcceptRole)
+                kp = box.addButton("Keep ads", QMessageBox.ButtonRole.RejectRole)
+                box.addButton(QMessageBox.StandardButton.Cancel)
+                box.exec()
+                if box.clickedButton() is rm:
+                    choice = "remove"
+                elif box.clickedButton() is kp:
+                    choice = "keep"
+                else:
+                    return
+            if choice == "remove":
+                if not can_cut:
+                    QMessageBox.information(self, "Removing ads needs MKV",
+                                            "Ads can only be removed when exporting MKV with MKVToolNix. "
+                                            "Switch the container to MKV, or keep the ads.")
+                    return
+                opts.remove_ads = True
+        # enough room on the drive?
+        need = E.estimate_export_bytes(vinfo, res, opts)
+        ok, free, need = E.disk_check(out, need)
+        if not ok:
+            box = QMessageBox(self)
+            box.setWindowTitle("Not enough disk space")
+            box.setIcon(QMessageBox.Icon.Warning)
+            drive = os.path.splitdrive(os.path.abspath(out))[0] or os.path.dirname(os.path.abspath(out))
+            box.setText(f"<b>The export needs about {E.fmt_bytes(need)}, but {drive} only has "
+                        f"{E.fmt_bytes(free)} free.</b><br><br>Free up some space or save to another drive.")
+            other = box.addButton("Choose another folder…", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.exec()
+            if box.clickedButton() is other:
+                self._browse_out()
+            return
         self._save_settings()
 
         def job(progress, cancel):
-            E.export(tools, vinfo, vt, sinfo, st, res, out, opts, progress, cancel)
-            return out
+            r = E.export(tools, vinfo, vt, sinfo, st, res, out, opts, progress, cancel) or {}
+            return out, r
 
         self.worker = Worker(job, self)
         self.worker.progress.connect(self.exp_prog.update_progress)
@@ -1516,7 +1955,8 @@ class MainWindow(QMainWindow):
         self.worker.start()
         self._refresh_state()
 
-    def _export_done(self, out):
+    def _export_done(self, payload):
+        out, info = payload if isinstance(payload, tuple) else (payload, {})
         self.exp_prog.finish("Export complete ✔")
         self._title(None)
         self._notify()
@@ -1524,7 +1964,15 @@ class MainWindow(QMainWindow):
         box.setWindowTitle("Done — PitchSync by KLDY")
         box.setIcon(QMessageBox.Icon.Information)
         what = "synced audio track" if out.lower().endswith(".mka") else "synced 4K video"
-        box.setText(f"<b>Your {what} is ready.</b><br><br>{out}")
+        extra = ""
+        for w in info.get("warnings", []):
+            extra += f"<br><br><span style='color:{AMBER}'>⚠ {w}</span>"
+        for n_ in info.get("notes", []):
+            if n_ and n_ not in info.get("warnings", []):
+                extra += f"<br><br><span style='color:{GOLD}'>🏟️ {n_}</span>"
+        if info.get("warnings"):
+            box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(f"<b>Your {what} is ready.</b><br><br>{out}{extra}")
         open_btn = box.addButton("Show in folder", QMessageBox.ButtonRole.ActionRole)
         play_btn = box.addButton("Play it", QMessageBox.ButtonRole.ActionRole)
         box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
@@ -1681,7 +2129,7 @@ def main():
     pal.setColor(QPalette.ColorRole.ToolTipBase, QColor("#0b120f"))
     pal.setColor(QPalette.ColorRole.ToolTipText, QColor("#e8f1ec"))
     app.setPalette(pal)
-    app.setStyleSheet(QSS)
+    app.setStyleSheet(QSS + checkbox_qss())
     ico = resource("pitchsync.ico")
     if os.path.exists(ico):
         app.setWindowIcon(QIcon(ico))
