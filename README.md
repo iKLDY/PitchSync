@@ -56,7 +56,14 @@ Press ▶ to hear the Arabic audio on the 4K picture. To check precisely, choose
 | 🎚️ **Fine-tune** | Nudge the audio by ±1, 10 or 100 ms |
 | 💎 **Lossless 4K** | The video is copied bit-for-bit; only the audio is rebuilt |
 | 📦 **Flexible export** | MKV or MP4 · AAC, AC-3 or FLAC · 5.1 surround kept · option to keep the original audio as a 2nd track |
-| 🧩 **All-in-one** | FFmpeg is built in, so there's nothing else to install |
+| 📺 **Broadcaster badge** | Recognises beIN, SSC, Stan, Sky, DAZN, TNT and more from the file name and metadata |
+| ⚡ **Fast export** | The audio track is built first, then merged into the 4K video with MKVToolNix |
+| 🎵 **Audio-only export** | Saves just the synced track (.mka) in seconds; players load it next to the video |
+| 📑 **Chapters** | Pre-match · 1st half · Half-time · 2nd half, added to the file automatically |
+| 🏷️ **Track label** | e.g. "Arabic – beIN SPORTS", tagged with the right language |
+| 🔊 **Loudness match** | Makes the new track as loud as the original 4K audio |
+| 💾 **Remembers your settings** | Plus smart file names and a sound when the job is done |
+| 🧩 **All-in-one** | FFmpeg and MKVToolNix are built in, so there's nothing else to install |
 
 ## FAQ
 
@@ -81,7 +88,7 @@ MKV, MP4, TS, M2TS, MOV, AVI, WEBM and anything else FFmpeg can read.
 pip install -r requirements.txt pyinstaller
 python build_exe.py           # PitchSync_Installer.exe + portable PitchSync.exe
 ```
-You need [Inno Setup 6](https://jrsoftware.org/isinfo.php) and `ffmpeg.exe` / `ffprobe.exe` next to the script. GitHub Actions can also build and publish a release for you: run **Actions → Build & publish PitchSync**.
+You need [Inno Setup 6](https://jrsoftware.org/isinfo.php), [MKVToolNix](https://mkvtoolnix.download) and `ffmpeg.exe` / `ffprobe.exe`. Run `python selftest.py` to check that exports line up. GitHub Actions can also build and publish a release for you: run **Actions → Build & publish PitchSync**.
 
 ---
 <div align="center"><img src="docs/logo.png" width="48"><br>Powered by FFmpeg, Qt and NumPy</div>

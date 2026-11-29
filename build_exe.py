@@ -102,12 +102,33 @@ def ensure_iscc():
     return find_iscc()
 
 
+def ensure_mkvmerge():
+    m = os.path.join(here, "mkvmerge.exe")
+    if os.path.isfile(m):
+        return m
+    m = E.find_mkvmerge()
+    if m or os.name != "nt":
+        return m
+    winget = shutil.which("winget") or os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft",
+                                                    "WindowsApps", "winget.exe")
+    if os.path.isfile(winget):
+        log("MKVToolNix not found - installing it with winget")
+        subprocess.run([winget, "install", "-e", "--id", "MoritzBunkus.MKVToolNix", "--silent",
+                        "--accept-source-agreements", "--accept-package-agreements"])
+    return E.find_mkvmerge()
+
+
 ffmpeg, ff_dlls = real_tool("ffmpeg")
 ffprobe, fp_dlls = real_tool("ffprobe")
 if not (ffmpeg and ffprobe):
     raise SystemExit("A working ffmpeg.exe / ffprobe.exe was not found - put them next to build_exe.py")
 log(f"FFmpeg:  {ffmpeg}  (+{len(ff_dlls)} DLLs)")
 log(f"FFprobe: {ffprobe}  (+{len(fp_dlls)} DLLs)")
+mkvmerge = ensure_mkvmerge()
+if not mkvmerge:
+    raise SystemExit("mkvmerge.exe (MKVToolNix) not found:  winget install MoritzBunkus.MKVToolNix")
+mkvmerge = os.path.realpath(mkvmerge)
+log(f"mkvmerge: {mkvmerge}")
 
 common = [
     "pitchsync.py", "--windowed", "--noconfirm", "--clean", "--log-level", "WARN",
@@ -116,6 +137,7 @@ common = [
     "--add-data", f"pitchsync.ico{sep}.",
     "--add-binary", f"{ffmpeg}{sep}.",
     "--add-binary", f"{ffprobe}{sep}.",
+    "--add-binary", f"{mkvmerge}{sep}.",
     "--hidden-import", "PySide6.QtMultimedia",
     "--hidden-import", "PySide6.QtMultimediaWidgets",
 ]
@@ -143,6 +165,12 @@ if mode in ("both", "setup"):
         log("Bundled FFmpeg check: " + ((r.stdout or "").splitlines() or ["FAILED"])[0])
         if r.returncode != 0:
             raise SystemExit("The bundled FFmpeg does not run.")
+    bm = glob.glob(os.path.join("dist", "PitchSync", "**", "mkvmerge.exe"), recursive=True)
+    if bm:
+        r = subprocess.run([bm[0], "--version"], capture_output=True, text=True)
+        log("Bundled mkvmerge check: " + ((r.stdout or "").strip().splitlines() or ["FAILED"])[0])
+        if r.returncode != 0:
+            raise SystemExit("The bundled mkvmerge does not run.")
     log("Creating PitchSync_Installer.exe (Inno Setup)...")
     subprocess.run([iscc, "/Qp", "pitchsync.iss"], check=True)
     made.append("PitchSync_Installer.exe")

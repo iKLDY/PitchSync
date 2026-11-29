@@ -16,7 +16,7 @@ import time
 import traceback
 from typing import Optional
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QKeySequence, QLinearGradient, QPainter,
                            QPainterPath, QPalette, QPen, QShortcut)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -38,6 +38,10 @@ CARD = "#141e19"
 LINE = "#23352b"
 MUTED = "#8fa69a"
 VIDEO_EXT = "Video files (*.mp4 *.mkv *.ts *.m2ts *.mts *.mov *.avi *.webm *.flv *.wmv *.m4v *.mpg *.mpeg);;All files (*.*)"
+
+
+def settings() -> QSettings:
+    return QSettings("KLDY", "PitchSync")
 
 
 def resource(name: str) -> str:
@@ -73,7 +77,7 @@ QPushButton {{ background: #1c2a23; border: 1px solid #2e4438; border-radius: 8p
 QPushButton:hover {{ background: #24372d; border-color: #3b5a49; }}
 QPushButton:pressed {{ background: #1a2620; }}
 QPushButton:disabled {{ color: #56675e; background: #151f1a; border-color: #1f2d26; }}
-QPushButton:checked {{ background: {GREEN}; color: #04130a; border-color: {GREEN}; font-weight: 700; }}
+QPushButton:checked {{ background: {GREEN}; color: #04130a; border-color: {GREEN}; }}
 QPushButton#primary {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {GREEN_D}, stop:1 {GREEN});
                        color: #04130a; font-weight: 800; font-size: 11.5pt; border: none; padding: 12px; }}
 QPushButton#primary:hover {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #19b955, stop:1 #3ddc75); }}
@@ -177,7 +181,6 @@ class PitchHeader(QWidget):
         p.setBrush(QColor(255, 255, 255, 90))
         p.drawEllipse(QPointF(cx, r.center().y()), 3, 3)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRect(QRectF(r.right() - 60, r.center().y() - 34, 70, 68))
         # sound-wave glyph
         p.setPen(QPen(QColor(GREEN), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         x0, cy = r.left() + 26, r.center().y()
@@ -260,6 +263,9 @@ class FileSlot(QFrame):
         self.badge = QLabel("?")
         self.badge.setObjectName("badgeNone")
         top.addWidget(self.badge)
+        self.chip = QLabel("")
+        self.chip.hide()
+        top.addWidget(self.chip)
         top.addStretch(1)
         self.pick = QPushButton("Choose file…")
         self.pick.setObjectName("pick")
@@ -310,8 +316,11 @@ class FileSlot(QFrame):
         return max(0, self.tracks.currentIndex())
 
     def browse(self):
-        path, _ = QFileDialog.getOpenFileName(self, f"Choose video {self.letter}", "", VIDEO_EXT)
+        st = settings()
+        path, _ = QFileDialog.getOpenFileName(self, f"Choose video {self.letter}", str(st.value("last_dir", "")),
+                                              VIDEO_EXT)
         if path:
+            st.setValue("last_dir", os.path.dirname(path))
             self.load(path)
 
     def load(self, path: str) -> bool:
@@ -334,6 +343,15 @@ class FileSlot(QFrame):
 
     def set_info(self, info: E.MediaInfo, track: int = 0):
         self.info = info
+        b = info.broadcaster
+        if b:
+            self.chip.setText(b.short)
+            self.chip.setToolTip(f"Broadcaster detected: {b.name}")
+            self.chip.setStyleSheet(f"background: {b.color}; color: {b.text}; font-weight: 800; border-radius: 6px;"
+                                    f" padding: 2px 8px; border: 1px solid rgba(255,255,255,40);")
+            self.chip.show()
+        else:
+            self.chip.hide()
         self.name.setText(f"<b>{info.name}</b>")
         self.name.setObjectName("")
         self.name.setStyleSheet("color: #ffffff;")
@@ -430,6 +448,8 @@ class ProgressPanel(QWidget):
         self.pct.setText("0%")
         self.eta.setText("")
         self.cancel_btn.setEnabled(True)
+        self.cancel_btn.show()
+        self.pct.setStyleSheet(f"color: {GREEN}; font-weight: 700;")
         self.show()
 
     def update_progress(self, f: float, msg: str):
@@ -448,7 +468,13 @@ class ProgressPanel(QWidget):
         self.pct.setText("100%")
         self.status.setText(msg)
         self.eta.setText(f"Took {E.fmt_time(time.monotonic() - self._t0)}")
-        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.hide()
+
+    def cancelled(self):
+        self.status.setText("Cancelled — nothing was saved")
+        self.pct.setStyleSheet("color: #f87171; font-weight: 700;")
+        self.eta.setText("")
+        self.cancel_btn.hide()
 
 
 class OffsetMap(QWidget):
@@ -703,24 +729,49 @@ class MainWindow(QMainWindow):
         l4.addWidget(self.table)
         L.addWidget(c4)
 
-        c5, l5, _ = card("Export the synced 4K video", "5")
+        c5, l5, _ = card("Export", "5")
         g5 = QGridLayout()
         g5.setHorizontalSpacing(12)
         g5.setVerticalSpacing(8)
-        g5.addWidget(QLabel("Container"), 0, 0)
+        g5.addWidget(QLabel("What to save"), 0, 0)
+        self.mode = QComboBox()
+        self.mode.addItem("4K video + synced audio", "video")
+        self.mode.addItem("Synced audio track only  (fastest)", "audio")
+        self.mode.setToolTip("Audio only: a small .mka file in seconds. Players like MPC, VLC and mpv load it "
+                             "automatically when it sits next to the 4K video.")
+        self.mode.currentIndexChanged.connect(self._mode_changed)
+        g5.addWidget(self.mode, 0, 1)
+        self.container_label = QLabel("Container")
+        g5.addWidget(self.container_label, 1, 0)
         self.container = QComboBox()
-        self.container.addItem("MKV  (recommended)", ".mkv")
+        self.container.addItem("MKV  (recommended — fast merge with MKVToolNix)", ".mkv")
         self.container.addItem("MP4", ".mp4")
         self.container.currentIndexChanged.connect(self._container_changed)
-        g5.addWidget(self.container, 0, 1)
-        g5.addWidget(QLabel("Audio format"), 1, 0)
+        g5.addWidget(self.container, 1, 1)
+        g5.addWidget(QLabel("Audio format"), 2, 0)
         self.codec = QComboBox()
         for key, (label, _a, _b) in E.AUDIO_CODECS.items():
             self.codec.addItem(label, key)
-        g5.addWidget(self.codec, 1, 1)
+        g5.addWidget(self.codec, 2, 1)
+        g5.addWidget(QLabel("Language"), 3, 0)
+        self.lang = QComboBox()
+        for name, code in E.LANGUAGES:
+            self.lang.addItem(name, code)
+        self.lang.currentIndexChanged.connect(self._lang_changed)
+        g5.addWidget(self.lang, 3, 1)
+        g5.addWidget(QLabel("Track name"), 4, 0)
+        self.track_name = QLineEdit()
+        self.track_name.setPlaceholderText("e.g. Arabic – beIN SPORTS")
+        g5.addWidget(self.track_name, 4, 1)
+        self.chapters = QCheckBox("Add chapters  (Pre-match · 1st half · Half-time · 2nd half)")
+        self.chapters.setChecked(True)
+        g5.addWidget(self.chapters, 5, 0, 1, 2)
+        self.loud = QCheckBox("Match loudness to the 4K audio")
+        self.loud.setToolTip("Makes the new track as loud as the original 4K audio.")
+        g5.addWidget(self.loud, 6, 0, 1, 2)
         self.keep_orig = QCheckBox("Also keep the original 4K audio as a 2nd track")
-        g5.addWidget(self.keep_orig, 2, 0, 1, 2)
-        g5.addWidget(QLabel("Save to"), 3, 0)
+        g5.addWidget(self.keep_orig, 7, 0, 1, 2)
+        g5.addWidget(QLabel("Save to"), 8, 0)
         row = QHBoxLayout()
         self.out_path = QLineEdit()
         self.out_path.setPlaceholderText("Choose where to save…")
@@ -728,14 +779,14 @@ class MainWindow(QMainWindow):
         b = QPushButton("Browse…")
         b.clicked.connect(self._browse_out)
         row.addWidget(b)
-        g5.addLayout(row, 3, 1)
+        g5.addLayout(row, 8, 1)
         g5.setColumnStretch(1, 1)
         l5.addLayout(g5)
-        note = QLabel("The 4K picture is copied bit-for-bit (no quality loss, very fast). Only the audio is rebuilt.")
-        note.setObjectName("small")
-        note.setWordWrap(True)
-        l5.addWidget(note)
-        self.export_btn = QPushButton("💾  Export synced 4K video")
+        self.export_note = QLabel("")
+        self.export_note.setObjectName("small")
+        self.export_note.setWordWrap(True)
+        l5.addWidget(self.export_note)
+        self.export_btn = QPushButton("💾  Export")
         self.export_btn.setObjectName("primary")
         self.export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.export_btn.clicked.connect(self._export)
@@ -800,7 +851,7 @@ class MainWindow(QMainWindow):
         ctl.addWidget(lab)
         self.listen_group = QButtonGroup(self)
         self.listen_group.setExclusive(True)
-        self.lb_synced = QPushButton("Synced 1080p audio")
+        self.lb_synced = QPushButton("1080p audio")
         self.lb_orig = QPushButton("Original 4K audio")
         self.lb_both = QPushButton("Both together")
         for i, (b, key) in enumerate([(self.lb_synced, "synced"), (self.lb_orig, "original"), (self.lb_both, "both")]):
@@ -864,6 +915,8 @@ class MainWindow(QMainWindow):
         split.setSizes([560, 900])
 
         self.setCentralWidget(root)
+        self._load_settings()
+        self._mode_changed()
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, activated=self._toggle_play)
         QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=lambda: self._jump(-5000))
         QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=lambda: self._jump(5000))
@@ -1092,9 +1145,12 @@ class MainWindow(QMainWindow):
             else:
                 self.role_hint.setText(f"{det}  The 1080p audio will be placed onto the 4K picture.")
                 self.role_hint.setObjectName("small")
-            if not self.out_path.text() or getattr(self, "_auto_out", "") == self.out_path.text():
-                self._auto_out = self._default_out(vs.info.path)
-                self.out_path.setText(self._auto_out)
+            if not settings().contains("lang"):
+                i = self.lang.findData(E.guess_language(ss.info, ss.track()))
+                if i >= 0:
+                    self.lang.setCurrentIndex(i)
+            self._lang_changed()
+            self._refresh_out()
         self.role_hint.style().unpolish(self.role_hint)
         self.role_hint.style().polish(self.role_hint)
         self._set_result(None)
@@ -1122,17 +1178,127 @@ class MainWindow(QMainWindow):
         self._files_changed()
 
     def _default_out(self, path4k: str) -> str:
+        vs, ss = self.video_slot(), self.src_slot()
+        ext = self._out_ext()
+        if vs and ss:
+            name = E.suggest_output_name(vs.info, ss.info, self.lang.currentData(), ext)
+            return os.path.join(os.path.dirname(vs.info.path), name)
         stem, _ = os.path.splitext(path4k)
-        return stem + "_PitchSync" + self.container.currentData()
+        return stem + "_PitchSync" + ext
+
+    def _out_ext(self) -> str:
+        return ".mka" if self.mode.currentData() == "audio" else self.container.currentData()
+
+    def _refresh_out(self, force=False):
+        vs = self.video_slot()
+        if not vs:
+            return
+        cur = self.out_path.text().strip()
+        if force or not cur or cur == getattr(self, "_auto_out", ""):
+            self._auto_out = self._default_out(vs.info.path)
+            self.out_path.setText(self._auto_out)
+        else:
+            stem, _ = os.path.splitext(cur)
+            self.out_path.setText(stem + self._out_ext())
+
+    def _auto_track_name(self) -> str:
+        ss = self.src_slot()
+        name = E.language_name(self.lang.currentData())
+        if ss and ss.info.broadcaster:
+            name += f" – {ss.info.broadcaster.name}"
+        return name
+
+    def _lang_changed(self):
+        cur = self.track_name.text().strip()
+        if not cur or cur == getattr(self, "_auto_tname", ""):
+            self._auto_tname = self._auto_track_name()
+            self.track_name.setText(self._auto_tname)
+        self._refresh_out()
+
+    def _mode_changed(self):
+        audio = self.mode.currentData() == "audio"
+        for w in (self.container, self.container_label, self.keep_orig):
+            w.setVisible(not audio)
+        self._update_export_note()
+        self._refresh_out()
+
+    def _update_export_note(self):
+        if self.mode.currentData() == "audio":
+            self.export_note.setText("Saves only the synced audio track (.mka) — takes seconds. Keep it next to the "
+                                     "4K video with the same name and your player loads it automatically.")
+            self.export_btn.setText("💾  Export synced audio track")
+        else:
+            mkv = self.container.currentData() == ".mkv"
+            how = ("merged with MKVToolNix" if (mkv and E.find_mkvmerge()) else "merged with FFmpeg")
+            self.export_note.setText(f"The audio track is built first, then {how}. The 4K picture is copied "
+                                     "bit-for-bit — no quality loss.")
+            self.export_btn.setText("💾  Export synced 4K video")
+
+    def _title(self, f: Optional[float]):
+        base = f"{E.APP_NAME} — by {E.AUTHOR}"
+        self.setWindowTitle(base if f is None else f"{f * 100:.0f}%  ·  {base}")
+
+    def _notify(self):
+        QApplication.alert(self, 0)
+        if os.name == "nt":
+            try:
+                import winsound
+                winsound.MessageBeep(winsound.MB_ICONASTERISK)
+            except Exception:
+                pass
+        else:
+            QApplication.beep()
+
+    def _load_settings(self):
+        st = settings()
+
+        def pick(combo, key):
+            v = st.value(key)
+            if v is not None:
+                i = combo.findData(v)
+                if i >= 0:
+                    combo.setCurrentIndex(i)
+
+        def as_bool(key, default):
+            v = st.value(key, default)
+            return v if isinstance(v, bool) else str(v).lower() in ("true", "1")
+
+        try:
+            self.max_off.setValue(int(st.value("max_off", 30)))
+        except (TypeError, ValueError):
+            pass
+        self.smart.setChecked(as_bool("smart", True))
+        pick(self.fill, "fill")
+        pick(self.mode, "mode")
+        pick(self.container, "container")
+        pick(self.codec, "codec")
+        pick(self.lang, "lang")
+        self.chapters.setChecked(as_bool("chapters", True))
+        self.loud.setChecked(as_bool("loudness", False))
+        self.keep_orig.setChecked(as_bool("keep_orig", False))
+
+    def _save_settings(self):
+        st = settings()
+        st.setValue("max_off", self.max_off.value())
+        st.setValue("smart", self.smart.isChecked())
+        st.setValue("fill", self.fill.currentData())
+        st.setValue("mode", self.mode.currentData())
+        st.setValue("container", self.container.currentData())
+        st.setValue("codec", self.codec.currentData())
+        st.setValue("lang", self.lang.currentData())
+        st.setValue("chapters", self.chapters.isChecked())
+        st.setValue("loudness", self.loud.isChecked())
+        st.setValue("keep_orig", self.keep_orig.isChecked())
 
     def _container_changed(self):
         ext = self.container.currentData()
         p = self.out_path.text().strip()
-        if p:
+        if p and self.mode.currentData() != "audio":
             stem, _ = os.path.splitext(p)
             self.out_path.setText(stem + ext)
             if getattr(self, "_auto_out", None) and os.path.splitext(self._auto_out)[0] == stem:
                 self._auto_out = stem + ext
+        self._update_export_note()
         mp4 = ext == ".mp4"
         idx = self.codec.findData("flac")
         item = self.codec.model().item(idx)
@@ -1142,9 +1308,9 @@ class MainWindow(QMainWindow):
             self.codec.setCurrentIndex(self.codec.findData("aac"))
 
     def _browse_out(self):
-        ext = self.container.currentData()
-        flt = "Matroska video (*.mkv)" if ext == ".mkv" else "MP4 video (*.mp4)"
-        path, _ = QFileDialog.getSaveFileName(self, "Save synced video as", self.out_path.text(), flt)
+        ext = self._out_ext()
+        flt = {".mkv": "Matroska video (*.mkv)", ".mp4": "MP4 video (*.mp4)", ".mka": "Matroska audio (*.mka)"}[ext]
+        path, _ = QFileDialog.getSaveFileName(self, "Save as", self.out_path.text(), flt)
         if path:
             if not path.lower().endswith(ext):
                 path += ext
@@ -1164,7 +1330,8 @@ class MainWindow(QMainWindow):
         self.optB.setEnabled(not busy and bool(self.slotA.info and self.slotB.info))
         self.analyze_btn.setEnabled(ready and not busy and self.tools is not None)
         self.export_btn.setEnabled(has and not busy)
-        for w in (self.container, self.codec, self.keep_orig, self.out_path):
+        for w in (self.mode, self.container, self.codec, self.keep_orig, self.out_path, self.lang, self.track_name,
+                  self.chapters, self.loud):
             w.setEnabled(not busy)
         self.lb_synced.setEnabled(has)
         self.lb_both.setEnabled(has)
@@ -1197,12 +1364,15 @@ class MainWindow(QMainWindow):
         self.worker.failed.connect(lambda m: self._worker_failed(self.ana_prog, "Analysis failed", m))
         self.worker.cancelled.connect(lambda: self._worker_cancelled(self.ana_prog))
         self.worker.finished.connect(self._refresh_state)
+        self.worker.progress.connect(lambda f, _m: self._title(f))
         self.ana_prog.start("Starting…")
         self.worker.start()
         self._refresh_state()
 
     def _analysis_done(self, res: E.SyncResult):
         self.ana_prog.finish(f"Synced in {res.elapsed:.0f} s")
+        self._title(None)
+        self._notify()
         self._set_result(res)
         self.lb_synced.setChecked(True)
         self.listen_mode = "synced"
@@ -1231,7 +1401,19 @@ class MainWindow(QMainWindow):
         if not res:
             return
         self.big.setText(res.headline())
-        self.summary.setText(res.summary())
+        vs, ss = self.video_slot(), self.src_slot()
+        extra = ""
+        if vs and ss and (vs.info.broadcaster or ss.info.broadcaster):
+            bv = vs.info.broadcaster.name if vs.info.broadcaster else "unknown"
+            bs = ss.info.broadcaster.name if ss.info.broadcaster else "unknown"
+            extra = f"4K from {bv}  ·  1080p from {bs}.\n"
+        if abs(res.loudness_gain_db) >= 1:
+            extra_l = (f"\nThe 1080p audio is {abs(res.loudness_gain_db):.1f} dB "
+                       f"{'quieter' if res.loudness_gain_db > 0 else 'louder'} than the 4K audio "
+                       f"(tick “Match loudness” when exporting to even it out).")
+        else:
+            extra_l = ""
+        self.summary.setText(extra + res.summary() + extra_l)
         q = [s.quality() for s in res.segments]
         worst = "Excellent" if all(x == "Excellent" for x in q) else ("Good" if "Fair" not in q else "Fair")
         self.quality.setText(f"{worst} match")
@@ -1292,9 +1474,9 @@ class MainWindow(QMainWindow):
             out = self.out_path.text().strip()
             if not out:
                 return
-        ext = self.container.currentData()
+        ext = self._out_ext()
         if not out.lower().endswith(ext):
-            out += ext
+            out = os.path.splitext(out)[0] + ext
             self.out_path.setText(out)
         ap = os.path.abspath(out).lower()
         if ap in (os.path.abspath(vs.info.path).lower(), os.path.abspath(ss.info.path).lower()):
@@ -1312,10 +1494,15 @@ class MainWindow(QMainWindow):
         tools, res = self.tools, self.result
         res.fill_mode = self.fill.currentData()
         vinfo, vt, sinfo, st = vs.info, vs.track(), ss.info, ss.track()
-        codec, keep = self.codec.currentData(), self.keep_orig.isChecked()
+        opts = E.ExportOptions(mode=self.mode.currentData(), codec=self.codec.currentData(),
+                               keep_original=self.keep_orig.isChecked() and self.mode.currentData() == "video",
+                               language=self.lang.currentData(),
+                               track_name=self.track_name.text().strip() or self._auto_track_name(),
+                               chapters=self.chapters.isChecked(), match_loudness=self.loud.isChecked())
+        self._save_settings()
 
         def job(progress, cancel):
-            E.export(tools, vinfo, vt, sinfo, st, res, out, codec, keep, progress, cancel)
+            E.export(tools, vinfo, vt, sinfo, st, res, out, opts, progress, cancel)
             return out
 
         self.worker = Worker(job, self)
@@ -1324,16 +1511,20 @@ class MainWindow(QMainWindow):
         self.worker.failed.connect(lambda m: self._worker_failed(self.exp_prog, "Export failed", m))
         self.worker.cancelled.connect(lambda: self._worker_cancelled(self.exp_prog))
         self.worker.finished.connect(self._refresh_state)
-        self.exp_prog.start("Writing 4K video with synced audio…")
+        self.worker.progress.connect(lambda f, _m: self._title(f))
+        self.exp_prog.start("Starting export…")
         self.worker.start()
         self._refresh_state()
 
     def _export_done(self, out):
         self.exp_prog.finish("Export complete ✔")
+        self._title(None)
+        self._notify()
         box = QMessageBox(self)
         box.setWindowTitle("Done — PitchSync by KLDY")
         box.setIcon(QMessageBox.Icon.Information)
-        box.setText(f"<b>Your synced 4K video is ready.</b><br><br>{out}")
+        what = "synced audio track" if out.lower().endswith(".mka") else "synced 4K video"
+        box.setText(f"<b>Your {what} is ready.</b><br><br>{out}")
         open_btn = box.addButton("Show in folder", QMessageBox.ButtonRole.ActionRole)
         play_btn = box.addButton("Play it", QMessageBox.ButtonRole.ActionRole)
         box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
@@ -1373,10 +1564,12 @@ class MainWindow(QMainWindow):
 
     def _worker_failed(self, panel: ProgressPanel, title: str, msg: str):
         panel.hide()
+        self._title(None)
         QMessageBox.critical(self, title, msg)
 
     def _worker_cancelled(self, panel: ProgressPanel):
-        panel.finish("Cancelled")
+        panel.cancelled()
+        self._title(None)
 
     # ---------------- accurate clip -----------------
     def _render_clip(self):
@@ -1449,6 +1642,7 @@ class MainWindow(QMainWindow):
             (self.slotA if not self.slotA.info else self.slotB).load(files[0])
 
     def closeEvent(self, e):
+        self._save_settings()
         for w in (self.worker, self.clip_worker):
             if w and w.isRunning():
                 w.cancel()

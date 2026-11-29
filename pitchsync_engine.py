@@ -39,7 +39,7 @@ from typing import Callable, List, Optional
 import numpy as np
 
 APP_NAME = "PitchSync"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 AUTHOR = "KLDY"
 
 SR = 8000            # analysis sample rate
@@ -236,6 +236,8 @@ class MediaInfo:
     v_start: float = 0.0
     size: int = 0
     audio: List[AudioTrack] = field(default_factory=list)
+    tags: dict = field(default_factory=dict)
+    broadcaster: Optional["Broadcaster"] = None
 
     @property
     def name(self) -> str:
@@ -274,7 +276,7 @@ class MediaInfo:
 
 def probe(tools: Tools, path: str) -> MediaInfo:
     try:
-        r = subprocess.run([tools.ffprobe, "-v", "error", "-show_streams", "-show_format",
+        r = subprocess.run([tools.ffprobe, "-v", "error", "-show_streams", "-show_format", "-show_programs",
                             "-of", "json", path], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=120, **_popen_kwargs())
     except subprocess.TimeoutExpired:
@@ -290,6 +292,12 @@ def probe(tools: Tools, path: str) -> MediaInfo:
         info.size = os.path.getsize(path)
     except OSError:
         pass
+    for src in [fmt] + list(data.get("programs", []) or []) + list(data.get("streams", []) or []):
+        for k, v in (src.get("tags") or {}).items():
+            if isinstance(v, str) and k.lower() in ("title", "comment", "service_name", "service_provider",
+                                                     "network", "publisher", "copyright", "description",
+                                                     "handler_name", "encoded_by", "album_artist"):
+                info.tags.setdefault(k.lower(), v)
     ai = 0
     for s in data.get("streams", []):
         ct = s.get("codec_type")
@@ -318,7 +326,106 @@ def probe(tools: Tools, path: str) -> MediaInfo:
             ai += 1
             if not info.duration:
                 info.duration = _f(s.get("duration"), 0.0) or 0.0
+    info.broadcaster = detect_broadcaster(info)
     return info
+
+
+# --------------------------------------------------------------------------
+# broadcaster detection (file name + container metadata)
+# --------------------------------------------------------------------------
+@dataclass
+class Broadcaster:
+    name: str
+    short: str
+    color: str
+    text: str = "#ffffff"
+
+
+_BROADCASTERS = [
+    (r"bein|be[ ._-]in[ ._-]?sports?", Broadcaster("beIN SPORTS", "beIN", "#5c2d91")),
+    (r"\bssc\b|ssc[ ._-]?sports?", Broadcaster("SSC", "SSC", "#00a3e0")),
+    (r"thmanyah|thmanya", Broadcaster("Thmanyah", "Thmanyah", "#111111")),
+    (r"shahid", Broadcaster("Shahid", "Shahid", "#13b26b")),
+    (r"\bad[ ._-]?sports?\b|abu[ ._-]?dhabi[ ._-]?sports?", Broadcaster("AD Sports", "AD", "#c8102e")),
+    (r"alkass|al[ ._-]kass", Broadcaster("Alkass", "Alkass", "#8a1538")),
+    (r"\bksa[ ._-]?sports?\b", Broadcaster("KSA Sports", "KSA", "#006c35")),
+    (r"\bosn\b", Broadcaster("OSN", "OSN", "#000000")),
+    (r"\bstan\b|stan[ ._-]?sport", Broadcaster("Stan Sport", "Stan", "#0072ce")),
+    (r"\boptus\b", Broadcaster("Optus Sport", "Optus", "#00a8a8")),
+    (r"sky[ ._-]?sports?|\bsky\b|\bskyg\b", Broadcaster("Sky Sports", "Sky", "#e10600")),
+    (r"\btnt\b|tnt[ ._-]?sports?|\bbt[ ._-]?sport", Broadcaster("TNT Sports", "TNT", "#d6001c")),
+    (r"\bdazn\b", Broadcaster("DAZN", "DAZN", "#f2f2f0", "#0c161c")),
+    (r"\bpcok\b|peacock", Broadcaster("Peacock", "Peacock", "#000000")),
+    (r"\bpmtp\b|paramount", Broadcaster("Paramount+", "Paramount+", "#0064ff")),
+    (r"\bespn\b", Broadcaster("ESPN", "ESPN", "#cc0000")),
+    (r"\bcbs\b", Broadcaster("CBS Sports", "CBS", "#0033a0")),
+    (r"\bfox\b|fox[ ._-]?sports?", Broadcaster("FOX Sports", "FOX", "#003087")),
+    (r"\bnbc\b|nbcsn", Broadcaster("NBC Sports", "NBC", "#6460aa")),
+    (r"canal\+|canal[ ._-]?plus|\bcnlp\b|\bcanal\b", Broadcaster("Canal+", "Canal+", "#000000")),
+    (r"movistar", Broadcaster("Movistar+", "Movistar", "#019df4")),
+    (r"viaplay|\bvplay\b", Broadcaster("Viaplay", "Viaplay", "#e31e24")),
+    (r"\bamzn\b|prime[ ._-]?video", Broadcaster("Prime Video", "Prime", "#00a8e1")),
+    (r"\batvp\b|apple[ ._-]?tv", Broadcaster("Apple TV", "Apple TV", "#333333")),
+    (r"\bmax\b|\bhmax\b", Broadcaster("Max", "Max", "#002be7")),
+    (r"\bsupersport\b|super[ ._-]sport", Broadcaster("SuperSport", "SuperSport", "#0b2f6b")),
+    (r"\bbbc\b", Broadcaster("BBC", "BBC", "#000000")),
+    (r"\bitv(x)?\b", Broadcaster("ITV", "ITV", "#0f3c73")),
+    (r"\btsn\b", Broadcaster("TSN", "TSN", "#c8102e")),
+    (r"\bfubo\b", Broadcaster("Fubo", "Fubo", "#fa4616")),
+]
+
+
+def detect_broadcaster(info: "MediaInfo") -> Optional[Broadcaster]:
+    """Look for a channel / service name in the file name, its folder and its metadata."""
+    hay = [os.path.basename(info.path), os.path.basename(os.path.dirname(info.path))]
+    hay += [v for v in info.tags.values() if isinstance(v, str)]
+    text = "  ".join(hay).lower()
+    for pat, b in _BROADCASTERS:
+        if re.search(pat, text):
+            return b
+    return None
+
+
+LANGUAGES = [("Arabic", "ara"), ("English", "eng"), ("Spanish", "spa"), ("French", "fre"), ("Portuguese", "por"),
+             ("Turkish", "tur"), ("German", "ger"), ("Italian", "ita"), ("Persian", "per"), ("Urdu", "urd"),
+             ("Other / unknown", "und")]
+_LANG_ALIASES = {"ar": "ara", "ara": "ara", "arabic": "ara", "en": "eng", "eng": "eng", "es": "spa", "spa": "spa",
+                 "fr": "fre", "fra": "fre", "fre": "fre", "pt": "por", "por": "por", "tr": "tur", "tur": "tur",
+                 "de": "ger", "deu": "ger", "ger": "ger", "it": "ita", "ita": "ita", "fa": "per", "fas": "per",
+                 "per": "per", "ur": "urd", "urd": "urd"}
+
+
+def guess_language(info: "MediaInfo", track: int) -> str:
+    if info.audio:
+        lang = (info.audio[min(track, len(info.audio) - 1)].language or "").lower()
+        if lang in _LANG_ALIASES:
+            return _LANG_ALIASES[lang]
+    name = info.name.lower()
+    if re.search(r"\barabic\b|\bara\b|\bar\b", name) or (info.broadcaster and info.broadcaster.short in
+                                                            ("beIN", "SSC", "Thmanyah", "Shahid", "AD", "Alkass",
+                                                             "KSA", "OSN")):
+        return "ara"
+    return "ara"
+
+
+def language_name(code: str) -> str:
+    return next((n for n, c in LANGUAGES if c == code), "Audio")
+
+
+def suggest_output_name(video: "MediaInfo", src: "MediaInfo", lang: str, ext: str) -> str:
+    """'English Premier League 2026 11 29 Manchester United vs Aston Villa - Arabic (beIN SPORTS).mkv'"""
+    stem = os.path.splitext(video.name)[0]
+    m = re.search(r"[ ._-](2160p|4k|uhd|1080p|720p|hdr|sdr|web|webrip|web-dl|hdtv|x26[45]|h\.?26[45]|hevc)\b",
+                  stem, re.I)
+    if m and m.start() > 5:
+        stem = stem[:m.start()]
+    stem = re.sub(r"[._]+", " ", stem).strip(" -")
+    stem = re.sub(r"\s{2,}", " ", stem)
+    tag = language_name(lang) if lang != "und" else "Synced audio"
+    if src.broadcaster:
+        tag += f" ({src.broadcaster.name})"
+    name = f"{stem} - {tag}{ext}"
+    return re.sub(r'[<>:"/\\|?*]', "", name)
 
 
 # --------------------------------------------------------------------------
@@ -537,6 +644,7 @@ class SyncResult:
     nudge: float = 0.0                # user fine-tune (s)
     src_duration: float = 0.0
     elapsed: float = 0.0
+    loudness_gain_db: float = 0.0     # gain that makes the 1080p audio as loud as the 4K audio
 
     def pieces(self) -> List[Piece]:
         segs = sorted(self.segments, key=lambda s: s.v0)
@@ -550,16 +658,43 @@ class SyncResult:
                 a.v1, b.v0 = mid, mid
         fill_kind = "silence" if self.fill_mode == "silence" else "orig"
         t = 0.0
+        MIN_GAP = 0.5          # never create fill pieces shorter than this
         for s in segs:
             v0, v1 = max(s.v0, t), min(s.v1, self.duration)
-            if v1 <= v0:
+            if v1 - v0 < MIN_GAP:
                 continue
-            if v0 > t + 1e-6:
+            if v0 - t < MIN_GAP:
+                v0 = t
+            else:
                 out.append(Piece(t, v0, fill_kind))
             out.append(Piece(v0, v1, "src", a0=v0 + s.offset_at(v0) + self.nudge, tempo=1.0 + s.drift))
             t = v1
-        if t < self.duration - 1e-6:
+        if self.duration - t >= MIN_GAP:
             out.append(Piece(t, self.duration, fill_kind))
+        elif out and t < self.duration:
+            out[-1].v1 = self.duration
+        return out
+
+    def chapters(self) -> List[tuple]:
+        """[(time_s, title)] on the 4K audio timeline: Pre-match, 1st half, Half-time, 2nd half, ..."""
+        segs = sorted([s for s in self.segments if s.v1 - s.v0 > 60], key=lambda s: s.v0)
+        if not segs:
+            return [(0.0, "Match")]
+        out = []
+        if segs[0].v0 > 30:
+            out.append((0.0, "Pre-match"))
+        if len(segs) == 1:
+            names = ["Match"]
+        elif len(segs) == 2:
+            names = ["1st half", "2nd half"]
+        else:
+            names = ["1st half", "2nd half"] + [f"Part {i}" for i in range(3, len(segs) + 1)]
+        for i, sgm in enumerate(segs):
+            out.append((sgm.v0 if out else 0.0, names[i]))
+            nxt = segs[i + 1].v0 if i + 1 < len(segs) else self.duration
+            if nxt - sgm.v1 > 30:
+                out.append((sgm.v1, "Half-time" if (i == 0 and len(segs) >= 2) else
+                            ("Post-match" if i + 1 == len(segs) else "Break")))
         return out
 
     def map_time(self, t: float) -> Optional[float]:
@@ -905,9 +1040,21 @@ class Analyzer:
         if not segs:
             raise SyncError("Matching sections were too short to use.")
 
+        # loudness of the two tracks over the matched sections (for "match loudness")
+        ev = es_ = 0.0
+        for sg in segs:
+            for tt in np.linspace(sg.v0 + 2, max(sg.v0 + 2, sg.v1 - 6), 12):
+                a = tt + sg.offset_at(tt)
+                i0, j0 = int(tt * SR), int(a * SR)
+                if i0 < 0 or j0 < 0 or i0 + 4 * SR > len(va) or j0 + 4 * SR > len(sa):
+                    continue
+                ev += float(np.mean(va[i0:i0 + 4 * SR].astype(np.float64) ** 2))
+                es_ += float(np.mean(sa[j0:j0 + 4 * SR].astype(np.float64) ** 2))
+        gain = 10 * math.log10(ev / es_) if ev > 0 and es_ > 0 else 0.0
         progress(1.0, "Done")
         return SyncResult(duration=duration, segments=segs, checkpoints=cps, fill_mode=self.fill_mode,
-                          src_duration=len(sa) / SR, elapsed=time.time() - t_start)
+                          src_duration=len(sa) / SR, elapsed=time.time() - t_start,
+                          loudness_gain_db=float(np.clip(gain, -15.0, 6.0)))
 
 
 # --------------------------------------------------------------------------
@@ -953,14 +1100,17 @@ def _run_ffmpeg(tools: Tools, args: List[str], out_path: str, total_s: float,
 
 
 AUDIO_CODECS = {
-    "aac": ("AAC (best compatibility)", ["-c:a:0", "aac"], lambda ch: "320k" if ch <= 2 else "640k"),
-    "ac3": ("Dolby Digital AC-3", ["-c:a:0", "ac3"], lambda ch: "448k" if ch <= 2 else "640k"),
-    "flac": ("FLAC (lossless, MKV only)", ["-c:a:0", "flac"], None),
+    "aac": ("AAC (best compatibility)", ["-c:a", "aac"], lambda ch: "320k" if ch <= 2 else "640k"),
+    "ac3": ("Dolby Digital AC-3", ["-c:a", "ac3"], lambda ch: "448k" if ch <= 2 else "640k"),
+    "flac": ("FLAC (lossless)", ["-c:a", "flac"], None),
 }
 
 
 def build_audio_graph(result: SyncResult, src_track: int, vid_track: int, layout: str,
-                      shift: float) -> str:
+                      shift: float, src_in: int = 1, vid_in: int = 0, gain_db: float = 0.0,
+                      shift_as_silence: bool = False) -> str:
+    """FFmpeg filter graph that builds the synced track sample-accurately.
+    The result is on the 4K timeline; `shift` = where the 4K audio starts in its file."""
     pieces = [p for p in result.pieces() if p.v1 - p.v0 > 0]
     src_total = int(result.src_duration * OUT_SR) if result.src_duration else 1 << 62
     B = [int(round(p.v0 * OUT_SR)) for p in pieces] + [int(round(pieces[-1].v1 * OUT_SR))]
@@ -973,19 +1123,18 @@ def build_audio_graph(result: SyncResult, src_track: int, vid_track: int, layout
         if kind == "src":
             a_end = p.a0 + (p.v1 - p.v0) * p.tempo
             if a_end <= 0 or p.a0 * OUT_SR >= src_total:
-                kind = "silence" if result.fill_mode == "silence" else "orig"
-                if result.fill_mode == "extend":
-                    kind = "silence"
+                kind = "orig" if result.fill_mode == "original" else "silence"
         plan.append((kind, p, nv, B[i]))
     fmt = f"aformat=sample_fmts=fltp:sample_rates={OUT_SR}:channel_layouts={layout}"
     n_src = sum(1 for k, *_ in plan if k == "src")
     n_org = sum(1 for k, *_ in plan if k == "orig")
+    vol = f",volume={gain_db:.2f}dB" if abs(gain_db) >= 0.05 else ""
     lines = []
     if n_src:
-        lines.append(f"[1:a:{src_track}]aresample={OUT_SR},{fmt},asplit={n_src}" +
+        lines.append(f"[{src_in}:a:{src_track}]aresample={OUT_SR},{fmt}{vol},asplit={n_src}" +
                      "".join(f"[s{i}]" for i in range(n_src)))
     if n_org:
-        lines.append(f"[0:a:{vid_track}]aresample={OUT_SR},{fmt},asplit={n_org}" +
+        lines.append(f"[{vid_in}:a:{vid_track}]aresample={OUT_SR},{fmt},asplit={n_org}" +
                      "".join(f"[o{i}]" for i in range(n_org)))
     si = oi = 0
     labels = []
@@ -1019,48 +1168,313 @@ def build_audio_graph(result: SyncResult, src_track: int, vid_track: int, layout
         labels.append(lab)
     tail = "".join(labels) + f"concat=n={len(labels)}:v=0:a=1"
     if shift > 0.0005:
-        tail += f",asetpts=PTS+{shift:.6f}/TB"
+        if shift_as_silence:   # real leading silence: the track starts at 0 like the video
+            tail += f",adelay=delays={int(round(shift * OUT_SR))}S:all=1"
+        else:
+            tail += f",asetpts=PTS+{shift:.6f}/TB"
     lines.append(tail + "[aout]")
     return ";\n".join(lines)
 
 
+def _graph_needs_orig(result: SyncResult) -> bool:
+    return result.fill_mode == "original" and any(p.kind == "orig" for p in result.pieces())
+
+
+def write_chapters(result: SyncResult, shift: float, path: str, kind: str = "ffmeta") -> bool:
+    ch = result.chapters()
+    if not ch:
+        return False
+    end = result.duration + shift
+    with open(path, "w", encoding="utf-8") as f:
+        if kind == "ogm":     # mkvmerge simple chapter format
+            for i, (t, title) in enumerate(ch, 1):
+                tt = max(0.0, t + shift if t > 0 else 0.0)
+                h, m, sec = int(tt // 3600), int(tt % 3600 // 60), tt % 60
+                f.write(f"CHAPTER{i:02d}={h:02d}:{m:02d}:{sec:06.3f}\nCHAPTER{i:02d}NAME={title}\n")
+        else:
+            f.write(";FFMETADATA1\n")
+            for i, (t, title) in enumerate(ch):
+                st = 0.0 if t <= 0 else t + shift
+                en = (ch[i + 1][0] + shift) if i + 1 < len(ch) else end
+                f.write(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={int(st * 1000)}\nEND={int(max(en, st + 0.001) * 1000)}\n"
+                        f"title={title}\n")
+    return True
+
+
+@dataclass
+class ExportOptions:
+    mode: str = "video"            # video | audio
+    codec: str = "aac"
+    keep_original: bool = False
+    language: str = "ara"
+    track_name: str = ""
+    chapters: bool = True
+    match_loudness: bool = False
+    muxer: str = "auto"            # auto | mkvmerge | ffmpeg
+
+
+def find_mkvmerge() -> Optional[str]:
+    p = find_tool("mkvmerge")
+    if p:
+        return p
+    if os.name == "nt":
+        for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
+                     os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                     os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")):
+            c = os.path.join(base, "MKVToolNix", "mkvmerge.exe")
+            if os.path.isfile(c):
+                return c
+    return None
+
+
+def _run_mkvmerge(mkvmerge: str, args: List[str], progress: Callable[[float], None], cancel: threading.Event,
+                  out_path: str):
+    cmd = [mkvmerge, "--gui-mode", *args]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_popen_kwargs())
+    tail: list = []
+    try:
+        for raw in iter(p.stdout.readline, b""):
+            if cancel.is_set():
+                raise Cancelled()
+            line = raw.decode("utf-8", "replace").strip()
+            m = re.match(r"#GUI#progress\s+(\d+)%", line)
+            if m:
+                progress(int(m.group(1)) / 100.0)
+            elif line:
+                tail.append(line)
+                del tail[:-15]
+    except BaseException:
+        p.kill()
+        p.wait()
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise
+    rc = p.wait()
+    if rc >= 2:          # 1 = finished with warnings
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise SyncError("mkvmerge failed:\n" + "\n".join(tail[-10:]))
+
+
+def _mkv_track_ids(mkvmerge: str, path: str) -> dict:
+    r = subprocess.run([mkvmerge, "-J", path], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=120, **_popen_kwargs())
+    data = json.loads(r.stdout or "{}")
+    ids = {"video": [], "audio": [], "subtitles": []}
+    for t in data.get("tracks", []):
+        ids.setdefault(t.get("type"), []).append(t.get("id"))
+    return ids
+
+
+def _decode_mono(tools: Tools, path: str, idx: int) -> np.ndarray:
+    r = subprocess.run([tools.ffmpeg, "-v", "error", "-copyts", "-i", path, "-map", f"0:a:{idx}", "-af",
+                        "aresample=48000:first_pts=0", "-ac", "1", "-f", "f32le", "-"],
+                       capture_output=True, timeout=120, **_popen_kwargs())
+    return np.frombuffer(r.stdout, np.float32)
+
+
+def _lag_ms(ref: np.ndarray, x: np.ndarray, at: float = 1.0, half: float = 0.6, search: float = 0.1) -> float:
+    """Where does ref[at-half : at+half] appear in x?  >0 = x is late."""
+    sr = 48000
+    i0, L, M = int((at - half) * sr), int(2 * half * sr), int(search * sr)
+    a = ref[i0:i0 + L].astype(np.float64)
+    b = x[i0 - M:i0 + L + M].astype(np.float64)
+    if len(a) < L or len(b) < L + 2 * M:
+        raise SyncError("calibration audio too short")
+    n = _np2(len(a) + len(b))
+    R = np.conj(np.fft.rfft(a, n)) * np.fft.rfft(b, n)
+    R /= np.abs(R) + 1e-12
+    r = np.fft.irfft(R, n)[:2 * M + 1]
+    k = int(np.argmax(r))
+    if 0 < k < 2 * M:
+        y1, y2, y3 = r[k - 1], r[k], r[k + 1]
+        den = y1 - 2 * y2 + y3
+        k = k + (0.5 * (y1 - y3) / den if den else 0.0)
+    return (k - M) / sr * 1000.0
+
+
+_CAL_CACHE: dict = {}
+
+
+def calibrate_mkvmerge(tools: Tools, mkvmerge: str, codec: str, work: str) -> str:
+    """Encoders add a short lead-in (AAC: 1024 samples). How mkvmerge carries it over differs between
+    versions, so measure it once with a 3-second test signal and return the --sync value to use."""
+    if codec in _CAL_CACHE:
+        return _CAL_CACHE[codec]
+    ref = os.path.join(work, "cal_ref.mka")
+    enc = os.path.join(work, "cal_enc.mka")
+    out = os.path.join(work, "cal_out.mkv")
+    q = dict(capture_output=True, timeout=120, **_popen_kwargs())
+    subprocess.run([tools.ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "anoisesrc=d=3:c=pink:r=48000:a=0.4:s=11", "-c:a", "flac", ref], **q)
+    _l, cargs, br = AUDIO_CODECS[codec]
+    subprocess.run([tools.ffmpeg, "-v", "error", "-y", "-i", ref, *cargs, *(["-b:a", br(2)] if br else []),
+                    "-f", "matroska", enc], **q)
+
+    def measure(sync: Optional[str]) -> float:
+        args = [mkvmerge, "-q", "-o", out, ref]
+        if sync is not None:
+            args += ["--sync", f"0:{sync}"]
+        args += [enc]
+        rc = subprocess.run(args, **q).returncode
+        if rc >= 2:
+            raise SyncError("mkvmerge calibration failed")
+        return _lag_ms(_decode_mono(tools, out, 0), _decode_mono(tools, out, 1))
+
+    lag = measure(None)
+    best = "0"
+    if abs(lag) > 0.25:
+        frac = f"{-lag:.3f}"
+        try:
+            res = measure(frac)
+            best = frac if abs(res) < abs(lag) else "0"
+            if abs(res) > 1.0:   # fractional value not honoured -> whole milliseconds
+                whole = str(int(round(-lag)))
+                if abs(measure(whole)) < abs(res):
+                    best = whole
+        except SyncError:
+            best = str(int(round(-lag)))
+    _CAL_CACHE[codec] = best
+    return best
+
+
 def export(tools: Tools, video: MediaInfo, vt: int, src: MediaInfo, st: int, result: SyncResult,
-           out_path: str, codec: str = "aac", keep_original: bool = False,
-           progress: Optional[ProgressFn] = None, cancel: Optional[threading.Event] = None):
+           out_path: str, opts: Optional[ExportOptions] = None,
+           progress: Optional[ProgressFn] = None, cancel: Optional[threading.Event] = None,
+           **legacy):
+    """Two steps: (1) build the synced audio track (only the audio is read and encoded),
+    (2) merge it with the untouched 4K video - with mkvmerge for MKV (fast, keeps HDR/Dolby Vision
+    metadata intact), FFmpeg otherwise.  mode="audio" stops after step 1."""
+    opts = opts or ExportOptions(codec=legacy.get("codec", "aac"), keep_original=legacy.get("keep_original", False))
     progress = progress or (lambda f, m: None)
     cancel = cancel or threading.Event()
-    is_mp4 = out_path.lower().endswith((".mp4", ".m4v", ".mov"))
-    if is_mp4 and codec == "flac":
-        raise SyncError("FLAC audio needs MKV output. Choose MKV or another audio codec.")
+    low = out_path.lower()
+    is_mp4 = low.endswith((".mp4", ".m4v", ".mov"))
+    if is_mp4 and opts.codec == "flac":
+        raise SyncError("FLAC audio needs MKV output. Choose MKV or another audio format.")
     track = src.audio[st]
     layout = track.ffmpeg_layout()
     shift = video.audio_offset(vt)
-    graph = build_audio_graph(result, st, vt, layout, shift)
-    workdir = tempfile.gettempdir()
-    args = ["-i", video.path, "-i", src.path, *tools.filter_args(graph, workdir),
-            "-map", "0:v:0", "-map", "[aout]"]
-    if keep_original:
-        args += ["-map", f"0:a:{vt}"]
-    args += ["-c:v", "copy"]
-    _label, cargs, br = AUDIO_CODECS[codec]
-    args += cargs
-    if br:
-        args += ["-b:a:0", br(track.channels)]
-    if keep_original:
-        args += ["-c:a:1", "copy", "-disposition:a:1", "0",
-                 "-metadata:s:a:1", "title=Original 4K audio"]
-    args += ["-disposition:a:0", "default", "-metadata:s:a:0", f"title=Synced audio ({APP_NAME} by {AUTHOR})",
-             "-metadata", f"comment=Audio synced with {APP_NAME} {APP_VERSION} by {AUTHOR}",
-             "-max_muxing_queue_size", "4096"]
-    if is_mp4 and video.vcodec in ("hevc", "h265"):
-        args += ["-tag:v", "hvc1"]
-    if out_path.lower().endswith(".mkv"):
-        args += ["-f", "matroska"]
-    total = video.duration or result.duration
-    progress(0.0, "Writing 4K video with synced audio…")
-    _run_ffmpeg(tools, args, out_path, total,
-                lambda f: progress(f, "Writing 4K video with synced audio…"), cancel)
-    progress(1.0, "Export complete")
+    gain = result.loudness_gain_db if opts.match_loudness else 0.0
+    lang = opts.language or "und"
+    tname = opts.track_name or language_name(lang)
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    work = tempfile.mkdtemp(prefix=".pitchsync_", dir=out_dir if os.access(out_dir, os.W_OK) else None)
+    try:
+        # ---------------- step 1: synced audio
+        audio_only = opts.mode == "audio"
+        audio_path = out_path if audio_only else os.path.join(work, "synced_audio.mka")
+        need_orig = _graph_needs_orig(result)
+        inputs = []
+        if need_orig:
+            inputs += ["-i", video.path]
+        inputs += ["-i", src.path]
+        src_in, vid_in = (1, 0) if need_orig else (0, 0)
+        graph = build_audio_graph(result, st, vt, layout, shift, src_in=src_in, vid_in=vid_in, gain_db=gain,
+                                  shift_as_silence=True)
+        args = [*inputs]
+        chap = os.path.join(work, "chapters.txt")
+        use_ch = opts.chapters and write_chapters(result, shift, chap, "ffmeta")
+        if use_ch:
+            args += ["-f", "ffmetadata", "-i", chap]
+        args += [*tools.filter_args(graph, work), "-map", "[aout]"]
+        if use_ch and audio_only:
+            args += ["-map_chapters", str(len(inputs) // 2)]
+        else:
+            args += ["-map_chapters", "-1"]
+        _l, cargs, br = AUDIO_CODECS[opts.codec if audio_only else "flac"]   # lossless in-between file
+        args += cargs
+        if br:
+            args += ["-b:a", br(track.channels)]
+        args += ["-metadata:s:a:0", f"language={lang}", "-metadata:s:a:0", f"title={tname}",
+                 "-metadata", f"comment=Audio synced with {APP_NAME} {APP_VERSION}"]
+        if audio_only and low.endswith((".m4a", ".mp4")):
+            args += ["-f", "mp4"]
+        elif low.endswith(".ac3") or low.endswith(".flac"):
+            pass
+        else:
+            args += ["-f", "matroska"]
+        step1 = 1.0 if audio_only else 0.45
+        msg1 = "Building the synced audio track…"
+        progress(0.0, msg1)
+        _run_ffmpeg(tools, args, audio_path, result.duration + shift,
+                    lambda f: progress(f * step1, msg1), cancel)
+        if audio_only:
+            progress(1.0, "Export complete")
+            return
+
+        # ---------------- step 2: merge with the 4K video
+        mkvmerge = find_mkvmerge() if opts.muxer in ("auto", "mkvmerge") else None
+        msg2 = "Merging into the 4K video…"
+        if low.endswith(".mkv") and mkvmerge:
+            sync = "0"
+            if opts.codec != "flac":
+                enc_path = os.path.join(work, "synced_audio_enc.mka")
+                _l, cargs, br = AUDIO_CODECS[opts.codec]
+                eargs = ["-i", audio_path, "-map", "0:a:0", *cargs, *(["-b:a", br(track.channels)] if br else []),
+                         "-metadata:s:a:0", f"language={lang}", "-metadata:s:a:0", f"title={tname}",
+                         "-f", "matroska"]
+                msge = "Encoding the synced audio…"
+                _run_ffmpeg(tools, eargs, enc_path, result.duration + shift,
+                            lambda f: progress(step1 + 0.15 * f, msge), cancel)
+                audio_path = enc_path
+                step1 += 0.15
+                sync = calibrate_mkvmerge(tools, mkvmerge, opts.codec, work)
+            ids = _mkv_track_ids(mkvmerge, video.path)
+            vid_ids, aud_ids = ids.get("video", []), ids.get("audio", [])
+            margs = ["-o", out_path, "--title", os.path.splitext(os.path.basename(out_path))[0]]
+            if opts.keep_original and aud_ids:
+                keep = aud_ids[min(vt, len(aud_ids) - 1)]
+                margs += ["--audio-tracks", str(keep), "--default-track-flag", f"{keep}:no",
+                          "--track-name", f"{keep}:Original 4K audio"]
+            else:
+                margs += ["--no-audio"]
+            if use_ch:
+                margs += ["--no-chapters"]
+            margs += [video.path]
+            margs += ["--language", f"0:{lang}", "--track-name", f"0:{tname}", "--default-track-flag", "0:yes",
+                      "--no-chapters"]
+            if sync not in ("0", "0.000"):
+                margs += ["--sync", f"0:{sync}"]
+            margs += [audio_path]
+            if use_ch:
+                ogm = os.path.join(work, "chapters_ogm.txt")
+                write_chapters(result, shift, ogm, "ogm")
+                margs += ["--chapters", ogm]
+            order = [f"0:{vid_ids[0]}"] if vid_ids else []
+            order.append("1:0")
+            margs += ["--track-order", ",".join(order)]
+            progress(step1, msg2)
+            _run_mkvmerge(mkvmerge, margs, lambda f: progress(step1 + (1 - step1) * f, msg2), cancel, out_path)
+        else:
+            args = ["-i", video.path, "-i", audio_path]
+            if use_ch:
+                args += ["-f", "ffmetadata", "-i", chap]
+            args += ["-map", "0:v:0", "-map", "1:a:0"]
+            if opts.keep_original:
+                args += ["-map", f"0:a:{vt}"]
+            _l, cargs, br = AUDIO_CODECS[opts.codec]
+            args += ["-map_chapters", "2" if use_ch else "-1", "-map_metadata", "0", "-c", "copy",
+                     "-c:a:0", cargs[1], *(["-b:a:0", br(track.channels)] if br else []),
+                     "-disposition:a:0", "default", "-metadata:s:a:0", f"language={lang}",
+                     "-metadata:s:a:0", f"title={tname}"]
+            if opts.keep_original:
+                args += ["-disposition:a:1", "0", "-metadata:s:a:1", "title=Original 4K audio"]
+            args += ["-max_muxing_queue_size", "4096"]
+            if is_mp4 and video.vcodec in ("hevc", "h265"):
+                args += ["-tag:v", "hvc1"]
+            if low.endswith(".mkv"):
+                args += ["-f", "matroska"]
+            progress(step1, msg2)
+            _run_ffmpeg(tools, args, out_path, video.duration or result.duration,
+                        lambda f: progress(step1 + (1 - step1) * f, msg2), cancel)
+        progress(1.0, "Export complete")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def render_preview(tools: Tools, video: MediaInfo, vt: int, src: MediaInfo, st: int,
@@ -1128,6 +1542,11 @@ def _cli():
     ap.add_argument("--codec", default="aac", choices=list(AUDIO_CODECS))
     ap.add_argument("--keep-original", action="store_true")
     ap.add_argument("--nudge-ms", type=float, default=0.0)
+    ap.add_argument("--mode", default="video", choices=["video", "audio"])
+    ap.add_argument("--lang", default="ara")
+    ap.add_argument("--no-chapters", action="store_true")
+    ap.add_argument("--loudness", action="store_true")
+    ap.add_argument("--muxer", default="auto", choices=["auto", "mkvmerge", "ffmpeg"])
     ap.add_argument("--json", help="write analysis to json")
     a = ap.parse_args()
     tools = Tools()
@@ -1153,7 +1572,11 @@ def _cli():
         with open(a.json, "w") as f:
             json.dump({"duration": res.duration, "segments": [s.__dict__ for s in res.segments],
                        "pieces": [p.__dict__ for p in res.pieces()]}, f, indent=2)
-    export(tools, v, a.track4k, s, a.track1080, res, a.output, a.codec, a.keep_original, pr, cancel)
+    opts = ExportOptions(mode=a.mode, codec=a.codec, keep_original=a.keep_original, language=a.lang,
+                         chapters=not a.no_chapters, match_loudness=a.loudness, muxer=a.muxer)
+    print("broadcaster:", s.broadcaster.name if s.broadcaster else None, "| chapters:", res.chapters(),
+          "| loudness gain dB:", round(res.loudness_gain_db, 2))
+    export(tools, v, a.track4k, s, a.track1080, res, a.output, opts, pr, cancel)
     print("\nSaved:", a.output)
 
 
