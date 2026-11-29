@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.3
+- 🧹 **Temporary files are removed automatically:** the analysis cache (several GB per match) is deleted as soon as the export is done, when a new analysis starts, and when you close PitchSync
+
 ## 2.1.2
 - ⚡ **Voice isolation is much faster:** the match is processed on all CPU cores in parallel, and parts without Arabic audio are skipped (about an hour → a few minutes)
 
