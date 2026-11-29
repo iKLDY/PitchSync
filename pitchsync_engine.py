@@ -39,7 +39,7 @@ from typing import Callable, List, Optional
 import numpy as np
 
 APP_NAME = "PitchSync"
-APP_VERSION = "1.1.0"
+APP_VERSION = "2.0.0"
 AUTHOR = "KLDY"
 
 ADS_ENABLED = False  # ad-break detection is switched off for now
