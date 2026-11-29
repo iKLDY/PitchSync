@@ -2,6 +2,11 @@ name: Build & publish PitchSync
 
 on:
   workflow_dispatch:
+    inputs:
+      prebuilt_branch:
+        description: "Publish a ready-made installer from this branch (split parts) instead of building"
+        required: false
+        default: ""
   push:
     tags: ["v*"]
 
@@ -19,11 +24,13 @@ jobs:
           python-version: "3.12"
 
       - name: Install build tools
+        if: ${{ inputs.prebuilt_branch == '' }}
         run: |
           python -m pip install -r requirements.txt pyinstaller
           choco install innosetup mkvtoolnix -y --no-progress
 
       - name: Get FFmpeg (packed inside the app)
+        if: ${{ inputs.prebuilt_branch == '' }}
         shell: pwsh
         run: |
           Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ffmpeg.zip
@@ -49,7 +56,23 @@ jobs:
           ($out -join "`n").Trim() | Out-File -Encoding utf8 notes.md
 
       - name: Build installer + portable exe
+        if: ${{ inputs.prebuilt_branch == '' }}
         run: python -u build_exe.py
+
+      - name: Use the ready-made installer
+        if: ${{ inputs.prebuilt_branch != '' }}
+        shell: pwsh
+        run: |
+          git fetch origin ${{ inputs.prebuilt_branch }} --depth 1
+          git checkout FETCH_HEAD -- prebuilt
+          $parts = Get-ChildItem prebuilt -Filter "PitchSync_Installer.exe.part*" | Sort-Object Name
+          $out = [System.IO.File]::Create((Join-Path $PWD "PitchSync_Installer.exe"))
+          foreach ($p in $parts) { $b = [System.IO.File]::ReadAllBytes($p.FullName); $out.Write($b, 0, $b.Length) }
+          $out.Close()
+          $want = (Get-Content prebuilt/sha256.txt).Trim().ToLower()
+          $got = (Get-FileHash PitchSync_Installer.exe -Algorithm SHA256).Hash.ToLower()
+          if ($want -ne $got) { throw "Installer checksum mismatch" }
+          "Installer OK: $got"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
@@ -59,6 +82,7 @@ jobs:
           make_latest: true
           body_path: notes.md
           append_body: false
+          fail_on_unmatched_files: false
           files: |
             PitchSync_Installer.exe
             PitchSync.exe
