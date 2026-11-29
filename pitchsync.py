@@ -9,6 +9,7 @@ picture with sub-millisecond accuracy.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -882,6 +883,28 @@ class MainWindow(QMainWindow):
         self.beta_enable = QCheckBox("Add an Arabic Stadium 5.1 track to the export")
         self.beta_enable.toggled.connect(self._beta_toggled)
         bl.addWidget(self.beta_enable)
+        try:
+            import voice_isolate
+            iso_ok = voice_isolate.available()
+        except Exception:
+            iso_ok = False
+        ih = QHBoxLayout()
+        ih.setSpacing(10)
+        self.beta_isolate = QCheckBox("🎙️  Keep only the commentator's voice")
+        self.beta_isolate.setChecked(True)
+        self.beta_isolate.setToolTip("AI voice isolation removes the crowd, chants and whistles from the Arabic "
+                                     "track, so the stadium comes only from the 4K broadcast — no echo or "
+                                     "'empty room' sound. Recommended.")
+        iso_note = QLabel("AI · recommended · adds a few minutes")
+        iso_note.setObjectName("small")
+        ih.addWidget(self.beta_isolate)
+        ih.addWidget(iso_note)
+        ih.addStretch(1)
+        bl.addLayout(ih)
+        if not iso_ok:
+            self.beta_isolate.setChecked(False)
+            self.beta_isolate.hide()
+            iso_note.hide()
         bg = QGridLayout()
         bg.setHorizontalSpacing(10)
         self.beta_voice = QSlider(Qt.Orientation.Horizontal)
@@ -1518,6 +1541,8 @@ class MainWindow(QMainWindow):
         pick(self.lang, "lang")
         pick(self.ads_mode, "ads_mode")
         self.chapters.setChecked(as_bool("chapters", True))
+        if not self.beta_isolate.isHidden():
+            self.beta_isolate.setChecked(as_bool("voice_isolate", True))
         self.loud.setChecked(as_bool("loudness", False))
         self.keep_orig.setChecked(as_bool("keep_orig", False))
 
@@ -1532,6 +1557,7 @@ class MainWindow(QMainWindow):
         st.setValue("lang", self.lang.currentData())
         st.setValue("ads_mode", self.ads_mode.currentData())
         st.setValue("chapters", self.chapters.isChecked())
+        st.setValue("voice_isolate", self.beta_isolate.isChecked())
         st.setValue("loudness", self.loud.isChecked())
         st.setValue("keep_orig", self.keep_orig.isChecked())
 
@@ -1756,7 +1782,7 @@ class MainWindow(QMainWindow):
                 icon = {"good": "✔", "warn": "⚠"}.get(r.get("level"), "✖")
                 self.beta_status.setText(f"{icon} {r.get('message', '')}")
                 self.beta_status.setStyleSheet(f"color: {col}; font-weight: 600;")
-        for w in (self.beta_check_btn, self.beta_enable, self.beta_voice, self.beta_crowd):
+        for w in (self.beta_check_btn, self.beta_enable, self.beta_voice, self.beta_crowd, self.beta_isolate):
             w.setEnabled(ok and not busy)
         if not ok:
             self.beta_enable.setChecked(False)
@@ -1817,7 +1843,17 @@ class MainWindow(QMainWindow):
     def _update_notes(self):
         info = getattr(self, "_update_info", None)
         if info:
-            QMessageBox.information(self, f"What's new in PitchSync {info.version}", info.notes or "Improvements and fixes.")
+            notes = info.notes or ""
+            # keep only the changes: drop the download/install lines meant for the web page
+            keep = [ln for ln in notes.splitlines()
+                    if not re.search(r"(?i)download|installer\.exe|portable|nothing else needed|start menu", ln)]
+            notes = "\n".join(keep).strip() or "Improvements and fixes."
+            box = QMessageBox(self)
+            box.setWindowTitle(f"What's new in PitchSync {info.version}")
+            box.setTextFormat(Qt.TextFormat.MarkdownText)
+            box.setText(notes)
+            box.setIcon(QMessageBox.Icon.Information)
+            box.exec()
 
     def _do_update(self):
         info = getattr(self, "_update_info", None)
@@ -1890,7 +1926,8 @@ class MainWindow(QMainWindow):
                                track_name=self.track_name.text().strip() or self._auto_track_name(),
                                chapters=self.chapters.isChecked(), match_loudness=self.loud.isChecked(),
                                stadium51=beta, stadium_voice_db=self.beta_voice.value() / 2,
-                               stadium_crowd_db=self.beta_crowd.value() / 2)
+                               stadium_crowd_db=self.beta_crowd.value() / 2,
+                               stadium_isolate=self.beta_isolate.isChecked() and not self.beta_isolate.isHidden())
         # ad breaks: keep or remove?
         if res.ads and video_mode:
             choice = self.ads_mode.currentData()

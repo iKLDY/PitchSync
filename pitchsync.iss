@@ -2,7 +2,7 @@
 ; Compiled automatically by build_exe.py with Inno Setup 6 (https://jrsoftware.org/isinfo.php)
 
 #define AppName "PitchSync"
-#define AppVersion "2.0.0"
+#define AppVersion "2.1.1"
 #define AppPublisher "KLDY"
 #define AppExe "PitchSync.exe"
 

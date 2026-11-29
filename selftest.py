@@ -111,6 +111,19 @@ try:
     out = os.path.join(work, "out_51.mkv")
     info = E.export(tools, v5, 0, si, 0, r5, out, E.ExportOptions(codec="aac", stadium51=True, keep_original=True))
     log("stadium 5.1:", info)
+    pr = subprocess.run([tools.ffprobe, "-v", "error", "-select_streams", "a", "-show_entries",
+                         "stream=channels,codec_name:stream_tags=title:format=duration", "-of", "compact", out],
+                        capture_output=True, text=True).stdout
+    log(pr.strip())
+    iso = any("isolated" in n for n in info.get("notes", []))
+    good51 = "channels=6" in pr and iso
+    ok &= good51
+    log("stadium 5.1 with voice isolation:", "OK" if good51 else "WRONG")
+    t0 = time.time()
+    info2 = E.export(tools, v5, 0, si, 0, r5, os.path.join(work, "out_51_plain.mkv"),
+                     E.ExportOptions(codec="aac", stadium51=True, keep_original=True, stadium_isolate=False))
+    log("stadium 5.1 without isolation:", "OK" if not any("isolated" in n for n in info2.get("notes", []))
+        else "WRONG", f"({time.time() - t0:.1f}s)")
 except Exception as e:  # noqa
     ok = False
     log("stadium 5.1 FAILED:", e)

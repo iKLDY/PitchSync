@@ -37,6 +37,16 @@ jobs:
         run: |
           $v = (Select-String -Path pitchsync_engine.py -Pattern 'APP_VERSION = "(.+?)"').Matches[0].Groups[1].Value
           "version=$v" >> $env:GITHUB_OUTPUT
+          # release notes = this version's section of CHANGELOG.md
+          $lines = Get-Content CHANGELOG.md -Encoding UTF8
+          $out = @(); $on = $false
+          foreach ($l in $lines) {
+            if ($l -match '^## ') { if ($on) { break }; if ($l -eq "## $v") { $on = $true; continue } }
+            if ($on) { $out += $l }
+          }
+          if ($out.Count -eq 0) { $out = @("- Improvements and fixes") }
+          $out += ""; $out += "**Download ``PitchSync_Installer.exe`` below** and run it (or let PitchSync update itself)."
+          ($out -join "`n").Trim() | Out-File -Encoding utf8 notes.md
 
       - name: Build installer + portable exe
         run: python -u build_exe.py
@@ -47,10 +57,8 @@ jobs:
           tag_name: v${{ steps.ver.outputs.version }}
           name: PitchSync ${{ steps.ver.outputs.version }}
           make_latest: true
-          body: |
-            **Download `PitchSync_Installer.exe`** below, run it, and open PitchSync from the Start menu.
-            Prefer no install? Grab the portable `PitchSync.exe` instead.
-            Windows 10 / 11 · nothing else needed
+          body_path: notes.md
+          append_body: false
           files: |
             PitchSync_Installer.exe
             PitchSync.exe

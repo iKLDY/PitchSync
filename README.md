@@ -59,7 +59,12 @@ Press ▶ to hear the Arabic audio on the 4K picture. To check precisely, choose
 | 📺 **Broadcaster badge** | Recognises beIN, SSC, Stan, Sky, DAZN, TNT and more from the file name and metadata |
 | ⚡ **Fast export** | The audio track is built first, then merged into the 4K video with MKVToolNix |
 | 🎵 **Audio-only export** | Saves just the synced track (.mka) in seconds; players load it next to the video |
-| 📑 **Chapters** | Pre-match · 1st half · Half-time · 2nd half, added to the file automatically |
+| 🏟️ **Arabic Stadium 5.1 (beta)** | The real 4K stadium sound in 5.1 with the Arabic commentator in the centre speaker |
+| 🎙️ **Voice isolation (optional)** | AI keeps only the commentator's voice from the Arabic track: no doubled crowd, no echo |
+| 🔄 **Auto-update** | Tells you when a new version is out and installs it in one click |
+| 💽 **Disk space check** | Warns before an export that wouldn't fit |
+| 🖼️ **HDR / Dolby badges** | The preview shows HDR10 / HLG / Dolby Vision / SDR and whether the audio is Dolby |
+| 📑 **Chapters** | Kick-off and half-time found from the picture (optional), added to the file automatically |
 | 🏷️ **Track label** | e.g. "Arabic – beIN SPORTS", tagged with the right language |
 | 🔊 **Loudness match** | Makes the new track as loud as the original 4K audio |
 | 💾 **Remembers your settings** | Plus smart file names and a sound when the job is done |
@@ -81,6 +86,10 @@ They're detected automatically. By default the original 4K audio plays there, an
 
 **Which formats are supported?**  
 MKV, MP4, TS, M2TS, MOV, AVI, WEBM and anything else FFmpeg can read.
+
+## Credits
+
+Voice isolation uses the [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) model by Hendrik Schröter et al., licensed under MIT / Apache-2.0 (licenses included in `models/deepfilternet3`).
 
 ## Build from source (developers)
 

@@ -144,7 +144,23 @@ common = [
     *(["--add-binary", f"{mkvpropedit}{sep}."] if mkvpropedit else []),
     "--hidden-import", "PySide6.QtMultimedia",
     "--hidden-import", "PySide6.QtMultimediaWidgets",
+    "--hidden-import", "voice_isolate",
 ]
+# commentator voice isolation (Arabic Stadium 5.1): onnxruntime + the DeepFilterNet3 model
+try:
+    import onnxruntime  # noqa: F401
+    common += ["--collect-binaries", "onnxruntime", "--hidden-import", "onnxruntime",
+               "--add-data", f"models{os.sep}deepfilternet3{sep}models{os.sep}deepfilternet3"]
+    log("voice isolation: onnxruntime + DeepFilterNet3 bundled")
+except ImportError:
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "onnxruntime"], check=False)
+    try:
+        import onnxruntime  # noqa: F401,F811
+        common += ["--collect-binaries", "onnxruntime", "--hidden-import", "onnxruntime",
+                   "--add-data", f"models{os.sep}deepfilternet3{sep}models{os.sep}deepfilternet3"]
+        log("voice isolation: onnxruntime installed and bundled")
+    except ImportError:
+        log("voice isolation: onnxruntime NOT available - the option will be hidden in this build")
 for dll in sorted(set(ff_dlls) | set(fp_dlls)):
     common += ["--add-binary", f"{dll}{sep}."]
 for dll in glob.glob(os.path.join(pyside_dir, "av*.dll")) + glob.glob(os.path.join(pyside_dir, "sw*.dll")):
@@ -175,6 +191,10 @@ if mode in ("both", "setup"):
         log("Bundled mkvmerge check: " + ((r.stdout or "").strip().splitlines() or ["FAILED"])[0])
         if r.returncode != 0:
             raise SystemExit("The bundled mkvmerge does not run.")
+    mods = glob.glob(os.path.join("dist", "PitchSync", "**", "deepfilternet3", "enc.onnx"), recursive=True)
+    ort_dll = glob.glob(os.path.join("dist", "PitchSync", "**", "onnxruntime*.dll"), recursive=True) + \
+        glob.glob(os.path.join("dist", "PitchSync", "**", "onnxruntime_pybind11_state*"), recursive=True)
+    log(f"Voice isolation bundle check: model {'OK' if mods else 'MISSING'}, onnxruntime {'OK' if ort_dll else 'MISSING'}")
     log("Creating PitchSync_Installer.exe (Inno Setup)...")
     subprocess.run([iscc, "/Qp", "pitchsync.iss"], check=True)
     made.append("PitchSync_Installer.exe")

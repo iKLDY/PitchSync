@@ -39,7 +39,7 @@ from typing import Callable, List, Optional
 import numpy as np
 
 APP_NAME = "PitchSync"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.1"
 AUTHOR = "KLDY"
 
 ADS_ENABLED = False  # ad-break detection is switched off for now
@@ -1652,6 +1652,7 @@ class ExportOptions:
     stadium51: bool = False        # BETA: 4K stadium sound + Arabic commentary in the centre channel
     stadium_voice_db: float = 0.0  # user trim on top of the automatic level
     stadium_crowd_db: float = 0.0
+    stadium_isolate: bool = True   # keep only the commentator's voice from the Arabic track (AI)
     verify: bool = True
 
 
@@ -1885,23 +1886,47 @@ def check_centre(tools: Tools, video: MediaInfo, vt: int, result: SyncResult) ->
                        f"Arabic level set to {voice_gain:+.1f} dB to match the original commentator."}
 
 
-def build_stadium_graph(result: SyncResult, layout: str, voice_db: float, crowd_db: float, shift: float) -> str:
-    """[0] = 4K multichannel audio (cache), [1] = 1080p audio (cache).  Output [aout] = 5.1."""
-    chans = LAYOUT_CHANNELS[layout]
+def build_voice_graph(result: SyncResult) -> str:
+    """[0] = 1080p audio (cache).  [aout] = the synced Arabic track as mono on the 4K timeline (silence
+    where it doesn't match), for the voice isolation."""
     import dataclasses
     silent = dataclasses.replace(result, fill_mode="silence")
-    ar = build_audio_graph(silent, 0, 0, "stereo", 0.0, src_in=1, vid_in=0, gain_db=0.0).replace("[aout]", "[ar]")
+    ar = build_audio_graph(silent, 0, 0, "stereo", 0.0, src_in=0, vid_in=0, gain_db=0.0).replace("[aout]", "[ar]")
+    return ar + f";\n[ar]pan=mono|c0=0.5*c0+0.5*c1,aresample={OUT_SR},aformat=sample_fmts=flt[aout]"
+
+
+def build_stadium_graph(result: SyncResult, layout: str, voice_db: float, crowd_db: float, shift: float,
+                        voice_in: Optional[int] = None, centre_fill_db: float = -9.0) -> str:
+    """[0] = 4K multichannel audio (cache), [1] = 1080p audio (cache), [voice_in] = isolated commentator
+    voice (mono, 4K timeline) when available.  Output [aout] = 5.1."""
+    chans = LAYOUT_CHANNELS[layout]
+    import dataclasses
     spans = [(p.v0, p.v1) for p in result.pieces() if p.kind == "src"]
     en = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in spans) or "0"
-    lines = [ar,
-             f"[ar]pan=mono|c0=0.5*c0+0.5*c1,highpass=f=90,volume={voice_db:.2f}dB[voice]",
-             f"[0:a:0]aresample={OUT_SR},aformat=sample_fmts=fltp:channel_layouts={layout},"
-             f"channelsplit=channel_layout={layout}" + "".join(f"[c{c}]" for c in chans)]
+    if voice_in is not None:
+        lines = [f"[{voice_in}:a:0]aresample={OUT_SR},highpass=f=70,volume={voice_db:.2f}dB[voice]"]
+    else:
+        silent = dataclasses.replace(result, fill_mode="silence")
+        ar = build_audio_graph(silent, 0, 0, "stereo", 0.0, src_in=1, vid_in=0, gain_db=0.0).replace("[aout]", "[ar]")
+        lines = [ar, f"[ar]pan=mono|c0=0.5*c0+0.5*c1,highpass=f=90,volume={voice_db:.2f}dB[voice]"]
+    lines.append(f"[0:a:0]aresample={OUT_SR},aformat=sample_fmts=fltp:channel_layouts={layout},"
+                 f"channelsplit=channel_layout={layout}" + "".join(f"[c{c}]" for c in chans))
+    fill = voice_in is not None and "FL" in chans and "FR" in chans
     outs = []
     for c in chans:
         if c == "FC":
             lines.append(f"[cFC]volume=0:enable='{en}'[fcm]")
-            lines.append("[fcm][voice]amix=inputs=2:normalize=0:duration=first[oFC]")
+            if fill:
+                # the English centre is muted: fill the centre with the 4K stadium (left+right) so the
+                # stadium sound stays full instead of leaving a hole in the middle
+                lines.append(f"[fl2][fr2]amix=inputs=2:normalize=0,volume={centre_fill_db + crowd_db:.2f}dB,"
+                             f"volume=0:enable='not({en})'[cfill]")
+                lines.append("[fcm][cfill][voice]amix=inputs=3:normalize=0:duration=first[oFC]")
+            else:
+                lines.append("[fcm][voice]amix=inputs=2:normalize=0:duration=first[oFC]")
+        elif fill and c in ("FL", "FR"):
+            lines.append(f"[c{c}]asplit=2[{c.lower()}1][{c.lower()}2]")
+            lines.append(f"[{c.lower()}1]volume={crowd_db:.2f}dB:enable='{en}'[o{c}]")
         else:
             lines.append(f"[c{c}]volume={crowd_db:.2f}dB:enable='{en}'[o{c}]")
         outs.append(f"[o{c}]")
@@ -2103,7 +2128,7 @@ def export(tools: Tools, video: MediaInfo, vt: int, src: MediaInfo, st: int, res
         def build(graph, inputs, out, codec_key, title, frac0, frac1, msg):
             args = []
             for pth in inputs:
-                args += ["-i", pth]
+                args += list(pth) if isinstance(pth, (list, tuple)) else ["-i", pth]
             args += [*tools.filter_args(graph, work), "-map", "[aout]", "-map_chapters", "-1"]
             _l, cargs, br = AUDIO_CODECS[codec_key]
             ch = 6 if title.endswith("(BETA)") else track.channels
@@ -2119,11 +2144,51 @@ def export(tools: Tools, video: MediaInfo, vt: int, src: MediaInfo, st: int, res
         k = 0
         if st51:
             lay51, vdb, cdb = st51
-            g51 = build_stadium_graph(result, lay51, vdb, cdb, shift)
             p51 = os.path.join(work, "stadium51.mka")
             enc51 = ("ac3" if opts.codec != "flac" else "flac") if direct else "flac"
-            build(g51, [v_in[0], s_in[0]], p51, enc51, f"{language_name(lang)} + Stadium 5.1 (BETA)",
-                  0.0, span, "Mixing Arabic Stadium 5.1 (BETA)…")
+            ins51 = [v_in[0], s_in[0]]
+            voice_in = None
+            f_mix = 0.0
+            if opts.stadium_isolate:
+                try:
+                    import voice_isolate as VI
+                    if not VI.available():
+                        raise RuntimeError("the voice isolation model isn't installed")
+                    n_smp = int(round(result.duration * OUT_SR))
+                    raw_in = os.path.join(work, "voice_in.f32")
+                    raw_out = os.path.join(work, "voice_clean.f32")
+                    progress(0.0, "Preparing the commentator voice…")
+                    _run_ffmpeg(tools, ["-i", s_in[0], *tools.filter_args(build_voice_graph(result), work),
+                                        "-map", "[aout]", "-t", f"{result.duration:.6f}", "-c:a", "pcm_f32le",
+                                        "-f", "f32le"], raw_in, result.duration,
+                                lambda f: progress(span * 0.12 * f, "Preparing the commentator voice…"), cancel)
+                    n_smp = min(n_smp, os.path.getsize(raw_in) // 4)
+                    st_v = VI.process_file(raw_in, raw_out, n_smp, 0.0,
+                                           lambda f: progress(span * (0.12 + 0.58 * f),
+                                                              f"Isolating the commentator voice (AI)… {f * 100:.0f}%"),
+                                           cancel)
+                    try:
+                        os.remove(raw_in)
+                    except OSError:
+                        pass
+                    # the crowd is gone, so the voice alone is a little quieter than the full track was
+                    if st_v["energy_in"] > 0 and st_v["energy_out"] > 0:
+                        vdb += float(np.clip(10 * math.log10(st_v["energy_in"] / st_v["energy_out"]), 0.0, 4.0))
+                    ins51.append(["-f", "f32le", "-ar", str(OUT_SR), "-ac", "1", "-i", raw_out])
+                    voice_in = 2
+                    f_mix = 0.7
+                    notes.append("Commentator voice isolated: the Arabic crowd was removed, the stadium sound "
+                                 "comes only from the 4K broadcast.")
+                except Cancelled:
+                    raise
+                except Exception as e:  # noqa - never lose the export over the optional AI step
+                    if cancel.is_set():
+                        raise Cancelled()
+                    warnings.append(f"Voice isolation was skipped ({e}). The 5.1 track uses the full Arabic "
+                                    f"audio instead.")
+            g51 = build_stadium_graph(result, lay51, vdb, cdb, shift, voice_in=voice_in)
+            build(g51, ins51, p51, enc51, f"{language_name(lang)} + Stadium 5.1 (BETA)",
+                  span * f_mix, span, "Mixing Arabic Stadium 5.1 (BETA)…")
             tracks.append((p51, enc51, f"{language_name(lang)} + Stadium 5.1 (BETA)", True))
             k += 1
         need_orig = _graph_needs_orig(result)
