@@ -1,0 +1,14 @@
+.venv/
+.build-env/
+__pycache__/
+build/
+dist/
+dist_portable/
+*.spec
+build_log.txt
+ffmpeg.exe
+ffprobe.exe
+ffmpeg.zip
+PitchSync.exe
+PitchSync_Installer.exe
+*.bat

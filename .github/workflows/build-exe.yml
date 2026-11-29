@@ -1,0 +1,49 @@
+name: Build & publish PitchSync
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: |
+          python -m pip install -r requirements.txt pyinstaller
+          choco install innosetup -y --no-progress
+
+      - name: Get FFmpeg (packed inside the app)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ff
+          Copy-Item (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName .
+          Copy-Item (Get-ChildItem ff -Recurse -Filter ffprobe.exe | Select-Object -First 1).FullName .
+
+      - name: Build installer + portable exe
+        run: python -u build_exe.py
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          name: PitchSync 1.0 (build ${{ github.run_number }})
+          make_latest: true
+          body: |
+            **Download `PitchSync_Installer.exe`** below, run it, and open PitchSync from the Start menu.
+            Prefer no install? Grab the portable `PitchSync.exe` instead.
+            Windows 10 / 11 · nothing else needed
+          files: |
+            PitchSync_Installer.exe
+            PitchSync.exe
